@@ -7,7 +7,7 @@ const __m = {};
 __m['js/db.js'] = (function () {
 // Small IndexedDB wrapper. No library needed.
 const DB_NAME = 'fitness-tracker';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 // keyPath defaults to an auto increment "id". indexes lists the fields to look up by.
 const STORES = {
@@ -22,6 +22,7 @@ const STORES = {
   foodPresets:      { indexes: [] },
   nutritionTargets: { indexes: ['effectiveDate'] },
   checkIns:         { indexes: ['date'] },
+  cardio:           { indexes: ['date'] },
   photos:           { indexes: ['date'] },
   settings:         { keyPath: 'key', auto: false, indexes: [] },
 };
@@ -1042,6 +1043,146 @@ function checkInCases(goal, { dW, weight, waistGrowing }) {
 return { GOALS, ACTIVITY, suggestTargets, checkInCases };
 })();
 
+/* ===== js/goalplan.js ===== */
+__m['js/goalplan.js'] = (function () {
+// Stores the goal plan, logs stair master, and keeps your daily calorie target in step with the plan.
+// The math itself lives in goalplan-core.js so the printable calendar uses the same numbers.
+const { getAll, put, getSetting, setSetting, dateStr } = __m['js/db.js'];
+const { dailyWeights, foodTotals, targetFor } = __m['js/stats.js'];
+const G = window.GoalCore;
+
+const carbsFor = (kcal, protein, fat) => Math.max(0, Math.round((kcal - protein * 4 - fat * 9) / 4));
+
+async function getPlan() { return getSetting('goalPlan', null); }
+async function savePlan(plan) { await setSetting('goalPlan', plan); }
+
+// The plan owns calories and protein, so the older automatic rules step aside.
+async function takeOver() {
+  await setSetting('autoKcal', false);
+  await setSetting('autoProtein', false);
+  await setSetting('goal', 'cut');
+}
+
+// First open after this update: Mahi's plan appears by itself. Anyone set up through "I'm not Mahi" starts without one.
+async function ensureGoalPlan() {
+  if (await getPlan()) return;
+  if (await getSetting('goalPlanOff', false)) return;
+  if (await getSetting('needsSetup', false)) return;
+  await savePlan({ ...G.DEFAULTS, createdAt: dateStr(), maintHistory: [] });
+  await takeOver();
+}
+
+async function createPlan(values) {
+  const plan = { ...G.DEFAULTS, ...values, createdAt: dateStr(), maintHistory: [] };
+  await savePlan(plan);
+  await setSetting('goalPlanOff', false);
+  await takeOver();
+  return plan;
+}
+
+/* ---- Stair master ---- */
+async function stairLogs() {
+  return (await getAll('cardio')).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+}
+async function logStair(plan, date, minutes) {
+  await put('cardio', { date, minutes, kind: 'stair', kcal: Math.round(minutes * plan.kcalPerStairMin) });
+}
+function stairByDate(logs) {
+  const m = {};
+  for (const l of logs) m[l.date] = (m[l.date] || 0) + (l.kcal || 0);
+  return m;
+}
+
+/* ---- Keeping targets in step ---- */
+async function foodObject() {
+  const o = {};
+  for (const [date, t] of await foodTotals()) o[date] = t.kcal;
+  return o;
+}
+
+// Once a week, re estimate maintenance from what you really logged and how your weight really moved.
+// The new number is blended with the old one so a single odd week cannot swing your calories.
+async function maybeUpdateMaintenance(plan, today) {
+  if (plan.maintCheckedOn === today) return plan;
+  if (G.diffDays(plan.maintUpdatedAt || plan.startDate, today) < 7) return plan;
+  const est = G.estimateMaintenance({
+    weights: await dailyWeights(),
+    food: await foodObject(),
+    stairKcal: stairByDate(await stairLogs()),
+    today,
+  });
+  const next = { ...plan, maintCheckedOn: today };
+  if (est) {
+    next.maintUpdatedAt = today;
+    const blended = G.roundTo(0.6 * est.value + 0.4 * plan.maintenance, 10);
+    if (Math.abs(blended - plan.maintenance) >= 50) {
+      next.maintHistory = [...(plan.maintHistory || []), { date: today, from: plan.maintenance, to: blended, estimate: est.value, days: est.foodDays }].slice(-12);
+      next.maintenance = blended;
+    }
+  }
+  await savePlan(next);
+  return next;
+}
+
+// Writes this week's calories and protein into your nutrition targets when they differ.
+// Safe to call as often as you like.
+async function applyPlanTargets(today = dateStr(), withMaintenance = true) {
+  let plan = await getPlan();
+  if (!plan || today < plan.startDate) return null;
+  if (withMaintenance) plan = await maybeUpdateMaintenance(plan, today);
+  const wk = G.weekFor(G.buildSchedule(plan), today);
+  if (!wk) return null;
+  const t = await targetFor(today);
+  if (t.kcal === wk.kcal && t.protein === wk.protein) return wk;
+  const rows = await getAll('nutritionTargets');
+  const same = rows.find((r) => r.effectiveDate === today && String(r.reason || '').startsWith('Goal plan'));
+  const fat = t.fat || 70;
+  await put('nutritionTargets', {
+    ...(same ? { id: same.id } : {}),
+    effectiveDate: today, kcal: wk.kcal, protein: wk.protein, fat, carbs: carbsFor(wk.kcal, wk.protein, fat),
+    reason: `Goal plan week ${wk.n}`,
+  });
+  return wk;
+}
+
+/* ---- Weekly scorecard ---- */
+async function weekStats(plan, wk, today) {
+  const end = wk.end < today ? wk.end : today;
+  const inWeek = (d) => d >= wk.start && d <= wk.end;
+  const daily = (await dailyWeights()).filter((d) => inWeek(d.date));
+  const sessions = (await getAll('sessions')).filter((s) => !s.imported && !s.skipped && s.finishedAt && s.date && inWeek(s.date));
+  const stair = (await stairLogs()).filter((l) => inWeek(l.date));
+  const waist = (await getAll('waist')).filter((w) => inWeek(w.date));
+  const food = await foodTotals();
+  const rows = await getAll('nutritionTargets');
+  let logged = 0;
+  let onTarget = 0;
+  let proteinHit = 0;
+  let kcalSum = 0;
+  for (let d = wk.start; d <= end; d = G.addDays(d, 1)) {
+    const f = food.get(d);
+    if (!f || f.kcal < 800) continue;
+    const t = await targetFor(d, rows);
+    logged += 1;
+    kcalSum += f.kcal;
+    if (f.kcal >= t.kcal - 300 && f.kcal <= t.kcal + 100) onTarget += 1;
+    if (f.protein >= t.protein - 10) proteinHit += 1;
+  }
+  return {
+    daysSoFar: G.diffDays(wk.start, end) + 1,
+    weighIns: new Set(daily.map((d) => d.date)).size,
+    lifts: sessions.length,
+    stairCount: stair.length,
+    stairMinutes: stair.reduce((a, l) => a + (l.minutes || 0), 0),
+    logged, onTarget, proteinHit,
+    avgKcal: logged ? Math.round(kcalSum / logged) : null,
+    waistDone: waist.length > 0,
+  };
+}
+
+return { getPlan, savePlan, ensureGoalPlan, createPlan, stairLogs, logStair, stairByDate, applyPlanTargets, weekStats };
+})();
+
 /* ===== js/backup.js ===== */
 __m['js/backup.js'] = (function () {
 // Export, import and CSV. Everything lives on this phone, so a backup file is the safety net.
@@ -1113,6 +1254,7 @@ async function resetProgress(o) {
     for (const s of sessions) if (!s.imported) await remove('sessions', s.id);
     for (const r of await getAll('sets')) if (!keep.has(r.sessionId)) await remove('sets', r.id);
     await clear('weeklyTargets');
+    await clear('cardio');
     await remove('settings', 'baselineWeek');
   }
   if (o.weight) {
@@ -1193,6 +1335,7 @@ async function startFriendSetup() {
   await setSetting('moveUpRule', 'first');
   await setSetting('restTimerSeconds', 90);
   await setSetting('needsSetup', true);
+  await setSetting('goalPlanOff', true); // the goal plan is Mahi's, a friend starts without one
 }
 
 return { exportAll, countsOf, importAll, resetProgress, resetAll, csvOf, shareOrDownload, exportJsonFile, backupDue, startFriendSetup };
@@ -1628,6 +1771,381 @@ function editEntry(row, store, field, done) {
 return { summaryLine, weighInHtml, proteinNote, saveWeighIn, weightChart, waistChart, render };
 })();
 
+/* ===== js/screens/goal.js ===== */
+__m['js/screens/goal.js'] = (function () {
+// Goal tab, the home screen: where you are, what this week asks of you, and the road ahead.
+const { getAll, remove, put, setSetting, dateStr, parseDate } = __m['js/db.js'];
+const { esc, openSheet, fmtDate, dayNum } = __m['js/ui.js'];
+const { dailyWeights, avgWindow, movingAvg, targetFor, foodTotals } = __m['js/stats.js'];
+const { chartSvg, COLORS, autoFmt } = __m['js/charts.js'];
+const { weighInHtml, saveWeighIn } = __m['js/screens/weight.js'];
+const { suggestTargets } = __m['js/goals.js'];
+const { getSetting } = __m['js/db.js'];
+const P = __m['js/goalplan.js'];
+const G = window.GoalCore;
+
+const GEAR = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>`;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const n1 = (x) => (Math.round(x * 10) / 10).toFixed(1);
+const clamp01 = (x) => Math.max(0, Math.min(1, x));
+const wkRange = (w) => `${fmtDate(w.start)} to ${fmtDate(w.end)}`;
+
+function bar(frac, cls = '') {
+  return `<div class="bar ${cls}"><i style="width:${Math.round(clamp01(frac) * 100)}%"></i></div>`;
+}
+
+function scoreRow(label, done, goal, detail = '') {
+  const hit = goal > 0 && done >= goal;
+  return `
+    <div class="score">
+      <div class="top"><span>${label}</span><span class="${hit ? 'ok' : ''}">${done} of ${goal}</span></div>
+      ${bar(goal ? done / goal : 0, hit ? 'ok' : '')}
+      ${detail ? `<div class="small muted" style="margin-top:4px">${detail}</div>` : ''}
+    </div>`;
+}
+
+function roadChart(plan, sched, daily) {
+  const planPts = [{ x: dayNum(G.addDays(plan.startDate, -1)), y: plan.startWeight }]
+    .concat(sched.weeks.map((w) => ({ x: dayNum(w.end), y: w.checkpoint })));
+  const avg = movingAvg(daily);
+  const first = planPts[0].x;
+  const last = planPts[planPts.length - 1].x;
+  const xTicks = [];
+  const d0 = parseDate(plan.startDate);
+  for (let d = new Date(d0.getFullYear(), d0.getMonth() + 1, 1); dayNum(dateStr(d)) <= last; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) {
+    const x = dayNum(dateStr(d));
+    if (x > first) xTicks.push({ x, label: MONTHS[d.getMonth()] });
+  }
+  return chartSvg({
+    height: 200, xTicks,
+    series: [
+      { type: 'line', color: COLORS.ok, name: 'Plan', dots: false, points: planPts },
+      { type: 'dots', color: COLORS.light, name: 'Daily', points: daily.map((r) => ({ x: dayNum(r.date), y: r.lb })) },
+      { type: 'line', color: COLORS.blue, name: '7 day average', dots: false, points: avg.map((a) => ({ x: dayNum(a.date), y: a.avg })) },
+    ],
+    fmt: autoFmt,
+  });
+}
+
+function planWhy(plan, wk, sched) {
+  if (wk.phase === 'hold') {
+    return `Goal weight reached, so you eat at your maintenance of about ${plan.maintenance} kcal and keep lifting. Stair master drops to ${wk.stairSessions} easy sessions a week.`;
+  }
+  const deficit = Math.round((G.KCAL_PER_LB / 7) * wk.loss);
+  return `Maintenance is about ${plan.maintenance} kcal. Losing ${n1(wk.loss)} lb a week needs a deficit of about ${deficit} kcal a day. Your stair master sessions cover about ${Math.round(sched.stairPerDay)} kcal a day of that, so you eat ${wk.kcal} kcal.`;
+}
+
+async function render(el) {
+  const today = dateStr();
+  const plan = await P.getPlan();
+
+  if (!plan) {
+    el.innerHTML = `
+      <div class="header"><h1>Goal</h1><a class="icon-btn" href="#/settings" aria-label="Settings">${GEAR}</a></div>
+      <p class="sub">Set a goal weight and the app builds the plan: calories each week, weight checkpoints and a stair master schedule.</p>
+      <div class="card"><button class="btn" data-act="create">Create my plan</button></div>`;
+    el.onclick = (e) => { if (e.target.closest('[data-act="create"]')) goalSheet(null, () => render(el)); };
+    return;
+  }
+
+  await P.applyPlanTargets(today);
+  const plan2 = await P.getPlan();
+  const sched = G.buildSchedule(plan2);
+  const idx = G.weekIndex(plan2, today);
+  const wk = G.weekFor(sched, today) || sched.weeks[0];
+  const started = idx >= 1;
+  const daily = await dailyWeights();
+
+  // Current weight: 7 day average when there are at least 3 weigh ins, otherwise the latest one.
+  const win = daily.filter((d) => d.date >= G.addDays(today, -6) && d.date <= today);
+  const latest = [...daily].reverse().find((d) => d.date <= today);
+  const reliable = win.length >= 3;
+  const cur = reliable ? avgWindow(daily, today, 7) : latest ? latest.lb : plan2.startWeight;
+  const total = plan2.startWeight - plan2.targetWeight;
+  const lost = plan2.startWeight - cur;
+  const frac = total > 0 ? lost / total : 1;
+  const toGo = Math.max(0, cur - plan2.targetWeight);
+
+  // On track, ahead or behind.
+  let status = '';
+  let statusCls = 'muted';
+  let behindHint = false;
+  if (!started) {
+    status = `Starts Monday, ${fmtDate(plan2.startDate)}. Week 1 target is ${n1(sched.weeks[0].checkpoint)} lb.`;
+  } else if (reliable) {
+    const diff = cur - G.expectedWeight(sched, today);
+    if (diff >= 1) { status = `Behind plan by ${n1(diff)} lb`; statusCls = 'low'; behindHint = true; }
+    else if (diff <= -1) { status = `Ahead of plan by ${n1(-diff)} lb`; statusCls = 'ok'; }
+    else { status = 'On track'; statusCls = 'ok'; }
+  } else {
+    status = 'Log at least 3 weigh ins this week to see if you are on track.';
+  }
+  const proj = started ? G.projectFinish({ weights: daily, today, target: plan2.targetWeight, current: cur }) : null;
+  let projLine = '';
+  if (proj && proj.reached) projLine = 'Goal weight reached. Now hold it and keep building.';
+  else if (proj && proj.date) projLine = `At your real pace of ${n1(proj.lbPerWeek)} lb a week you reach ${plan2.targetWeight} lb around ${fmtDate(proj.date)}.`;
+  else if (proj && proj.stalled) projLine = 'No clear downward trend yet. Give it two full weeks of logging.';
+
+  // This week.
+  const s = started ? await P.weekStats(plan2, wk, today) : null;
+  const food = (await foodTotals()).get(today) || { kcal: 0, protein: 0 };
+  const tgt = await targetFor(today);
+  const weekKcal = started ? tgt.kcal : wk.kcal;
+  const left = Math.round(weekKcal - food.kcal);
+
+  const lastMaint = (plan2.maintHistory || []).slice(-1)[0];
+  const maintNote = lastMaint
+    ? `Maintenance re estimated on ${fmtDate(lastMaint.date)} from your last two weeks: ${lastMaint.from} to ${lastMaint.to} kcal.`
+    : 'After two weeks of logging food and weight, the app re checks your maintenance from your real results and adjusts calories on its own.';
+
+  const weighCard = weighInHtml(daily, today, '');
+
+  const thisWeek = `
+    <div class="card">
+      <h3>Week ${wk.n} of ${sched.weeks.length}${started ? '' : ' (next)'}</h3>
+      <h2>${wkRange(wk)}</h2>
+      <div class="small muted">${wk.phase === 'cut' ? 'Cutting phase' : 'Hold and build phase'}</div>
+      <div class="stats" style="margin-top:14px">
+        <div><b>${wk.kcal}</b><span>kcal a day</span></div>
+        <div><b>${wk.protein}</b><span>g protein</span></div>
+        <div><b>${n1(wk.checkpoint)}</b><span>lb by Sunday</span></div>
+      </div>
+      <div class="small muted" style="margin-top:12px;line-height:1.45">${planWhy(plan2, wk, sched)}</div>
+      ${s ? `
+      <div style="margin-top:12px">
+        ${scoreRow('Weigh ins', s.weighIns, 7, s.daysSoFar < 7 ? 'Every morning, same conditions.' : '')}
+        ${scoreRow('Lifting sessions', s.lifts, 3)}
+        ${scoreRow(`Stair master (${wk.stairMinutes} min each)`, s.stairCount, wk.stairSessions, `${s.stairMinutes} minutes logged. Steady pace you could still talk at.`)}
+        ${scoreRow('Days on your calorie target', s.onTarget, s.daysSoFar, s.avgKcal ? `Average ${s.avgKcal} kcal over ${s.logged} logged days. On target means between 300 under and 100 over.` : 'Log your food to see this.')}
+        ${scoreRow('Days protein hit', s.proteinHit, s.daysSoFar)}
+        ${scoreRow('Waist measured', s.waistDone ? 1 : 0, 1, 'Sunday morning, same spot, relaxed.')}
+      </div>` : ''}
+      <button class="btn" data-act="stair">Log stair master</button>
+    </div>`;
+
+  const todayCard = `
+    <a class="card linkcard" href="#/food">
+      <h3>Food today</h3>
+      <div class="stats" style="justify-content:flex-start;gap:28px;text-align:left">
+        <div><b>${Math.round(food.kcal)}</b><span>of ${weekKcal} kcal</span></div>
+        <div><b>${Math.round(food.protein)}</b><span>of ${tgt.protein} g protein</span></div>
+      </div>
+      <div style="margin-top:10px">${bar(weekKcal ? food.kcal / weekKcal : 0, food.kcal > weekKcal + 100 ? 'warn' : '')}</div>
+      <div class="small ${left < -100 ? 'low' : 'muted'}" style="margin-top:6px">${left >= 0 ? `${left} kcal left today` : `${-left} kcal over today`}</div>
+    </a>`;
+
+  // Weeks already under way show the calories that were really set then, not today's re estimate.
+  const setKcal = new Map();
+  for (const r of (await getAll('nutritionTargets')).sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate) || a.id - b.id)) {
+    const m = /^Goal plan week (\d+)/.exec(r.reason || '');
+    if (m) setKcal.set(Number(m[1]), r.kcal);
+  }
+  const rows = sched.weeks.map((w) => {
+    const isNow = started && w.n === wk.n;
+    const shownKcal = setKcal.has(w.n) && w.n <= wk.n ? setKcal.get(w.n) : w.kcal;
+    const done = w.end < today;
+    let actual = '';
+    let cls = '';
+    if (done) {
+      const a = avgWindow(daily, w.end, 7);
+      const c = daily.filter((d) => d.date >= G.addDays(w.end, -6) && d.date <= w.end).length;
+      if (a !== null && c >= 3) { actual = n1(a); cls = a <= w.checkpoint + 0.6 ? 'ok' : 'low'; }
+      else actual = 'n/a';
+    }
+    return `
+      <div class="wkrow ${isNow ? 'now' : ''} ${w.milestone ? 'mile' : ''}">
+        <span>${w.n}</span>
+        <span>${fmtDate(w.start)} to ${fmtDate(w.end)}</span>
+        <span>${n1(w.checkpoint)}</span>
+        <span>${shownKcal}</span>
+        <span class="${cls}">${actual}</span>
+      </div>`;
+  }).join('');
+
+  el.innerHTML = `
+    <div class="header"><h1>Goal</h1><a class="icon-btn" href="#/settings" aria-label="Settings">${GEAR}</a></div>
+    <p class="sub">Lean and defined by summer</p>
+    ${weighCard}
+
+    <div class="card goalhero">
+      <h3>Road to ${plan2.targetWeight} lb</h3>
+      <div class="goalnums">
+        <div><div class="bigno">${n1(cur)}</div><div class="small muted">${reliable ? '7 day average' : latest ? 'latest weigh in' : 'start weight'}</div></div>
+        <div class="r"><div class="bigno">${n1(plan2.targetWeight)}</div><div class="small muted">goal weight</div></div>
+      </div>
+      <div style="margin:12px 0 6px">${bar(frac, 'ok')}</div>
+      <div class="small muted">${lost >= 0 ? `${n1(lost)} lb down` : `${n1(-lost)} lb up`}, ${n1(toGo)} lb to go</div>
+      <div class="status ${statusCls}">${esc(status)}</div>
+      ${behindHint ? '<div class="small muted" style="margin-top:6px;line-height:1.45">The plan re checks your calories every week from your real food and weight, so log both every day and it corrects itself. Stair master sessions matter most when you are behind.</div>' : ''}
+      ${projLine ? `<div class="small muted" style="margin-top:6px">${esc(projLine)}</div>` : ''}
+      <div class="small muted" style="margin-top:6px">Plan reaches ${n1(plan2.targetWeight)} lb on ${fmtDate(sched.reachDate)}. Deadline ${fmtDate(plan2.deadline)}.</div>
+    </div>
+
+    ${thisWeek}
+    ${todayCard}
+
+    <div class="card">
+      <h3>Plan and real weight</h3>
+      ${roadChart(plan2, sched, daily)}
+    </div>
+
+    <div class="card">
+      <details>
+        <summary>Week by week plan</summary>
+        <div class="wkhead"><span>Wk</span><span>Dates</span><span>Goal lb</span><span>kcal</span><span>Real lb</span></div>
+        ${rows}
+        <div class="small muted" style="margin-top:10px;line-height:1.45">Bold weeks are check points. Every 4 weeks, take a progress photo and measure your waist. Real lb is your 7 day average at the end of that week.</div>
+      </details>
+    </div>
+
+    <div class="card">
+      <h3>Calories and the plan</h3>
+      <div class="small muted" style="line-height:1.45">${esc(maintNote)} Calories on the Food tab follow this plan, so change them here, not in Settings.</div>
+      <a class="btn secondary" href="goal-calendar.pdf" style="text-decoration:none;text-align:center;line-height:52px">Printable calendar (PDF)</a>
+      <button class="btn secondary" data-act="edit">Edit goal and pace</button>
+    </div>`;
+
+  el.onclick = async (e) => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const act = b.dataset.act;
+    if (act === 'save-weight') return saveWeighIn(el, () => render(el));
+    if (act === 'stair') return stairSheet(plan2, () => render(el));
+    if (act === 'edit') return goalSheet(plan2, () => render(el));
+  };
+}
+
+/* ---- Stair master sheet ---- */
+async function stairSheet(plan, done) {
+  const today = dateStr();
+  const logs = (await P.stairLogs()).slice(-6).reverse();
+  const { root, close } = openSheet(`
+    <h2>Stair master</h2>
+    <div class="muted small" style="line-height:1.45">Steady pace you could still talk at. The plan counts about ${plan.kcalPerStairMin} kcal a minute, which is cautious.</div>
+    <div class="grid2">
+      <label class="field">Minutes<input id="st-min" inputmode="numeric" value="${plan.stairMinutes}"></label>
+      <label class="field">Date<input id="st-date" type="date" value="${today}"></label>
+    </div>
+    <button class="btn" data-act="save">Save</button>
+    ${logs.length ? `<h3 style="margin-top:18px">Recent</h3>${logs.map((l) => `
+      <div class="barrow" style="min-height:44px"><span>${fmtDate(l.date)}, ${l.minutes} min, about ${l.kcal} kcal</span>
+      <button class="link" data-del="${l.id}">Delete</button></div>`).join('')}` : ''}
+    <button class="btn secondary" data-act="cancel">Close</button>`);
+  root.addEventListener('click', async (e) => {
+    const del = e.target.closest('[data-del]');
+    if (del) { await remove('cardio', Number(del.dataset.del)); close(); return done(); }
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'cancel') return close();
+    if (act !== 'save') return;
+    const min = parseInt(root.querySelector('#st-min').value, 10);
+    const date = root.querySelector('#st-date').value || today;
+    if (!(min > 0 && min < 300)) return root.querySelector('#st-min').classList.add('shake');
+    await P.logStair(plan, date, min);
+    close();
+    done();
+  });
+}
+
+/* ---- Create or edit the goal ---- */
+async function goalSheet(plan, done) {
+  const today = dateStr();
+  const isNew = !plan;
+  const daily = await dailyWeights();
+  const latest = daily.length ? daily[daily.length - 1].lb : '';
+  const act = await getSetting('activity', 'moderate');
+  const nextMon = G.mondayOf(today) === today ? today : G.addDays(G.mondayOf(today), 7);
+  const p = plan || {
+    ...G.DEFAULTS,
+    startDate: nextMon,
+    startWeight: latest || '',
+    targetWeight: '',
+    deadline: G.addDays(nextMon, 24 * 7 - 1),
+    maintenance: latest ? suggestTargets('maintain', latest, act).maintenance : G.DEFAULTS.maintenance,
+  };
+  let pace = p.pace;
+  const { root, close } = openSheet(`
+    <h2>${isNew ? 'Create your plan' : 'Edit goal and pace'}</h2>
+    <div class="grid2">
+      <label class="field">Start weight lb<input id="g-start" inputmode="decimal" value="${p.startWeight}"></label>
+      <label class="field">Goal weight lb<input id="g-target" inputmode="decimal" value="${p.targetWeight}"></label>
+    </div>
+    <div class="grid2">
+      <label class="field">Start Monday<input id="g-date" type="date" value="${p.startDate}"></label>
+      <label class="field">Deadline<input id="g-dead" type="date" value="${p.deadline}"></label>
+    </div>
+    <div class="field">Pace</div>
+    <div class="segs" id="g-pace">
+      <button class="seg ${pace === 'fast' ? 'on' : ''}" data-pace="fast">Fast, up to 1 lb a week</button>
+      <button class="seg ${pace === 'steady' ? 'on' : ''}" data-pace="steady">Steady, about 0.7</button>
+    </div>
+    <div class="grid2">
+      <label class="field">Stair sessions a week<input id="g-sess" inputmode="numeric" value="${p.stairSessions}"></label>
+      <label class="field">Minutes each<input id="g-min" inputmode="numeric" value="${p.stairMinutes}"></label>
+    </div>
+    <div class="grid2">
+      <label class="field">Protein g<input id="g-pro" inputmode="numeric" value="${p.protein}"></label>
+      <label class="field">Maintenance kcal<input id="g-maint" inputmode="numeric" value="${p.maintenance}"></label>
+    </div>
+    <div class="small muted" style="margin-top:8px;line-height:1.45">Maintenance is how many calories keep your weight flat. It is an estimate and the app corrects it from your real weight and food after two weeks.</div>
+    <button class="btn" data-act="save">${isNew ? 'Create plan' : 'Save'}</button>
+    ${isNew ? '' : '<button class="btn secondary" data-act="restart">Restart plan from this week</button><button class="btn secondary" data-act="off" style="color:#FBBF24">Turn off the plan</button>'}
+    <button class="btn secondary" data-act="cancel">Cancel</button>`);
+
+  const num = (id) => parseFloat(root.querySelector(id).value.replace(',', '.'));
+  const armed = {};
+  root.addEventListener('click', async (e) => {
+    const pb = e.target.closest('[data-pace]');
+    if (pb) {
+      pace = pb.dataset.pace;
+      root.querySelectorAll('[data-pace]').forEach((b) => b.classList.toggle('on', b === pb));
+      return;
+    }
+    const btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    const a = btn.dataset.act;
+    if (a === 'cancel') return close();
+
+    if (a === 'restart' || a === 'off') {
+      if (!armed[a]) { armed[a] = true; btn.textContent = 'Tap again to confirm'; return; }
+      if (a === 'off') {
+        await remove('settings', 'goalPlan');
+        await setSetting('goalPlanOff', true);
+      } else {
+        const win = daily.filter((d) => d.date >= G.addDays(today, -6));
+        const now = win.length >= 3 ? avgWindow(daily, today, 7) : latest;
+        await P.savePlan({ ...plan, startDate: G.mondayOf(today), startWeight: now ? G.r1(now) : plan.startWeight, createdAt: today });
+      }
+      close();
+      return done();
+    }
+
+    if (a !== 'save') return;
+    const v = {
+      startWeight: num('#g-start'), targetWeight: num('#g-target'),
+      stairSessions: parseInt(root.querySelector('#g-sess').value, 10),
+      stairMinutes: parseInt(root.querySelector('#g-min').value, 10),
+      protein: parseInt(root.querySelector('#g-pro').value, 10),
+      maintenance: parseInt(root.querySelector('#g-maint').value, 10),
+    };
+    const bad = [['#g-start', !(v.startWeight > 80 && v.startWeight < 500)], ['#g-target', !(v.targetWeight > 80 && v.targetWeight < 500)],
+      ['#g-sess', !(v.stairSessions >= 0 && v.stairSessions <= 14)], ['#g-min', !(v.stairMinutes > 0 && v.stairMinutes < 180)],
+      ['#g-pro', !(v.protein >= 60 && v.protein <= 400)], ['#g-maint', !(v.maintenance >= 1500 && v.maintenance <= 4500)]].find((x) => x[1]);
+    if (bad) return root.querySelector(bad[0]).classList.add('shake');
+    const startDate = G.mondayOf(root.querySelector('#g-date').value || p.startDate);
+    const deadline = root.querySelector('#g-dead').value || p.deadline;
+    if (deadline <= startDate) return root.querySelector('#g-dead').classList.add('shake');
+    const values = { ...v, pace, startDate, deadline };
+    if (isNew) await P.createPlan(values);
+    else await P.savePlan({ ...plan, ...values, maintUpdatedAt: plan.maintenance === v.maintenance ? plan.maintUpdatedAt : today });
+    await P.applyPlanTargets(today, false);
+    close();
+    done();
+  });
+}
+
+return { render };
+})();
+
 /* ===== js/checkin.js ===== */
 __m['js/checkin.js'] = (function () {
 // Check in every 14 days: compares weight, waist and lifts, then suggests a calorie change.
@@ -1948,6 +2466,7 @@ const { backupDue, exportJsonFile } = __m['js/backup.js'];
 const { savePhoto } = __m['js/photos.js'];
 const { esc } = __m['js/ui.js'];
 const { openSkipSheet } = __m['js/skip.js'];
+const GP = __m['js/goalplan.js'];
 
 const GEAR = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>`;
 
@@ -2058,7 +2577,8 @@ async function render(el) {
   }
   let checkCard = null;
   const st = await checkInStatus(today);
-  if (st.due) {
+  const planOwnsCalories = !!(await GP.getPlan());
+  if (st.due && !planOwnsCalories) {
     checkCard = await computeCheckIn(today);
     banners.push(`
       <div class="card" id="checkin">
@@ -4579,16 +5099,18 @@ const weight = __m['js/screens/weight.js'];
 const progress = __m['js/screens/progress.js'];
 const settings = __m['js/screens/settings.js'];
 const setup = __m['js/screens/setup.js'];
+const goal = __m['js/screens/goal.js'];
+const GP = __m['js/goalplan.js'];
 
-const ROUTES = { today, workout, food, weight, progress, settings, setup };
+const ROUTES = { goal, today, workout, food, weight, progress, settings, setup };
 const app = document.getElementById('app');
 
 async function route() {
-  let [name, arg] = (location.hash.replace('#/', '') || 'today').split('?')[0].split('/');
+  let [name, arg] = (location.hash.replace('#/', '') || 'goal').split('?')[0].split('/');
   if (await getSetting('needsSetup', false)) name = 'setup';
   document.body.classList.toggle('setup', name === 'setup');
-  const screen = ROUTES[name] || today;
-  const tab = ROUTES[name] ? name : 'today';
+  const screen = ROUTES[name] || goal;
+  const tab = ROUTES[name] ? name : 'goal';
 
   document.querySelectorAll('#tabbar a').forEach((a) => {
     a.classList.toggle('active', a.dataset.tab === (tab === 'settings' ? 'today' : tab));
@@ -4600,6 +5122,7 @@ async function route() {
   app.oninput = null;
   app.ontouchstart = app.ontouchend = app.ontouchmove = app.oncontextmenu = null;
   renderedDay = dateStr();
+  try { await GP.applyPlanTargets(); } catch (e) { console.warn('plan targets', e); }
   // A sheet left open from the last screen (for example after a failed import) would cover the new one.
   document.querySelectorAll('.sheet-backdrop').forEach((s) => s.remove());
   try {
@@ -4626,6 +5149,7 @@ async function boot() {
     await seedIfEmpty();
     await migratePlan();
     await ensureWeekTargets();
+    await GP.ensureGoalPlan();
     // Ask the browser not to evict our data.
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
   } catch (err) {

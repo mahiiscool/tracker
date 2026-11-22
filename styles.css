@@ -260,3 +260,23 @@ body.setup #tabbar { display: none; }
 .jbar { display: flex; height: 8px; border-radius: 999px; overflow: hidden; margin-top: 10px; }
 .jbar i { display: block; height: 100%; }
 .jnotes { margin: 10px 0 0; padding-left: 18px; font-size: 13px; color: var(--muted); line-height: 1.45; }
+
+/* ---------- Goal screen ---------- */
+.goalnums { display: flex; justify-content: space-between; align-items: flex-end; }
+.goalnums .r { text-align: right; }
+.bigno { font-size: 38px; font-weight: 700; line-height: 1.05; }
+.bar { height: 10px; background: var(--border); border-radius: 999px; overflow: hidden; }
+.bar > i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+.bar.ok > i { background: var(--ok); }
+.bar.warn > i { background: var(--warn); }
+.status { font-size: 17px; font-weight: 700; margin-top: 10px; }
+.score { padding: 10px 0; border-top: 1px solid var(--border); }
+.score .top { display: flex; justify-content: space-between; font-size: 15px; margin-bottom: 6px; }
+details > summary { min-height: 44px; display: flex; align-items: center; justify-content: space-between; font-size: 16px; font-weight: 600; cursor: pointer; list-style: none; }
+details > summary::-webkit-details-marker { display: none; }
+details > summary::after { content: ''; width: 9px; height: 9px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(45deg); margin-right: 4px; }
+details[open] > summary::after { transform: rotate(225deg); }
+.wkhead, .wkrow { display: grid; grid-template-columns: 26px 1fr 52px 46px 52px; gap: 6px; align-items: center; font-size: 13px; padding: 9px 4px; border-top: 1px solid var(--border); }
+.wkhead { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.wkrow.now { background: rgba(59, 130, 246, .16); border-radius: 10px; }
+.wkrow.mile { font-weight: 700; }

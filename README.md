@@ -22,3 +22,6 @@ Settings, then Export backup file. Save it to Files or iCloud Drive. The app rem
 
 ## Morning weigh in reminder
 Make a daily alarm or reminder at your wake up time named "Weigh in", then open the app from the icon. Shortcuts cannot open a home screen app with a link, and a link opened in Safari would use separate storage.
+
+## Goal tab
+The Goal tab is the home screen. It holds your goal weight, the weekly plan (calories, protein, weight checkpoint, stair master) and a weekly scorecard. Your calorie target on the Food tab follows the plan automatically. The printable calendar is `goal-calendar.pdf` in this folder.
