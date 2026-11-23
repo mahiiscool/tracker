@@ -280,3 +280,24 @@ details[open] > summary::after { transform: rotate(225deg); }
 .wkhead { color: var(--muted); font-size: 12px; margin-top: 4px; }
 .wkrow.now { background: rgba(59, 130, 246, .16); border-radius: 10px; }
 .wkrow.mile { font-weight: 700; }
+
+/* Goal form extras */
+details.more { margin-top: 10px; }
+details.more > summary { color: var(--accent-2); }
+.goalnums { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 6px; }
+.goalnums .r { text-align: right; }
+
+/* Print view for the goal plan */
+#printview { position: fixed; inset: 0; z-index: 200; background: #e5e7eb; overflow: auto; -webkit-overflow-scrolling: touch; padding: env(safe-area-inset-top) 8px 24px; }
+#printview .pv-bar { position: sticky; top: 0; z-index: 2; display: flex; gap: 10px; padding: 10px 0; background: #e5e7eb; }
+#printview .pv-bar .btn { margin: 0; flex: 1; }
+#printview .pv-note { color: #374151; font-size: 13px; margin: 0 2px 10px; line-height: 1.4; }
+#printview .pv-wrap { overflow: hidden; }
+#printview .pv-scale { transform-origin: top left; }
+@media print {
+  body > *:not(#printview) { display: none !important; }
+  #printview { position: static; background: #fff; padding: 0; overflow: visible; }
+  #printview .pv-bar, #printview .pv-note { display: none !important; }
+  #printview .pv-wrap { height: auto !important; overflow: visible; }
+  #printview .pv-scale { transform: none !important; width: auto !important; }
+}

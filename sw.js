@@ -1,7 +1,7 @@
 // Service worker: caches every app file so the app opens with no signal.
 // To ship an update, bump VERSION. Old caches are deleted on activate.
 // Bump this number every time you push a change. Phones then show "Update available".
-const VERSION = 'v25';
+const VERSION = 'v26';
 const CACHE = 'tracker-' + VERSION;
 
 const ASSETS = [
@@ -11,6 +11,7 @@ const ASSETS = [
   'manifest.json',
   'app.js',
   'goalplan-core.js',
+  'goalplan-print.js',
   'icon-180.png',
   'icon-192.png',
   'icon-512.png',

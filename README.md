@@ -24,4 +24,6 @@ Settings, then Export backup file. Save it to Files or iCloud Drive. The app rem
 Make a daily alarm or reminder at your wake up time named "Weigh in", then open the app from the icon. Shortcuts cannot open a home screen app with a link, and a link opened in Safari would use separate storage.
 
 ## Goal tab
-The Goal tab is the home screen. It holds your goal weight, the weekly plan (calories, protein, weight checkpoint, stair master) and a weekly scorecard. Your calorie target on the Food tab follows the plan automatically. The printable calendar is `goal-calendar.pdf` in this folder.
+The Goal tab is its own tab and the default home screen (Settings, Goal plan lets you open on Today instead). It builds a week by week plan for a cut, a lean bulk or holding your weight: calories, protein, weight checkpoints, a cardio schedule and a weekly scorecard. Your calorie target on the Food tab follows the plan automatically, and the plan re checks your maintenance every week from your real food and weight.
+
+Anyone can use it. Tap Create my plan, pick a goal, enter weight and goal weight, and choose Fast or Steady. A friend going through "I'm not Mahi" setup is asked the same questions on the setup screen. Edit goal and pace, Start a new goal (the old one moves to Past goals) and Print calendar are on the Goal tab. The print view makes the same pages as `goal-calendar.pdf` for whatever plan is active. The math lives in `goalplan-core.js` and the pages in `goalplan-print.js`.

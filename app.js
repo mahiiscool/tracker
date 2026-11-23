@@ -1045,42 +1045,92 @@ return { GOALS, ACTIVITY, suggestTargets, checkInCases };
 
 /* ===== js/goalplan.js ===== */
 __m['js/goalplan.js'] = (function () {
-// Stores the goal plan, logs stair master, and keeps your daily calorie target in step with the plan.
-// The math itself lives in goalplan-core.js so the printable calendar uses the same numbers.
+// Stores the goal plan, logs cardio, and keeps your daily calorie target in step with the plan.
+// The math itself lives in goalplan-core.js so the print view and PDF use the same numbers.
+// A goal can be a cut, a lean bulk or a hold, and anyone using the app can have their own.
 const { getAll, put, getSetting, setSetting, dateStr } = __m['js/db.js'];
 const { dailyWeights, foodTotals, targetFor } = __m['js/stats.js'];
+const { getDays, DAY_NAMES } = __m['js/seed.js'];
 const G = window.GoalCore;
 
 const carbsFor = (kcal, protein, fat) => Math.max(0, Math.round((kcal - protein * 4 - fat * 9) / 4));
+const GOAL_SETTING = { cut: 'cut', bulk: 'bulk', maintain: 'maintain' };
 
 async function getPlan() { return getSetting('goalPlan', null); }
 async function savePlan(plan) { await setSetting('goalPlan', plan); }
+async function getHistory() { return getSetting('goalHistory', []); }
 
 // The plan owns calories and protein, so the older automatic rules step aside.
-async function takeOver() {
+async function takeOver(type) {
   await setSetting('autoKcal', false);
   await setSetting('autoProtein', false);
-  await setSetting('goal', 'cut');
+  await setSetting('goal', GOAL_SETTING[type] || 'cut');
 }
 
-// First open after this update: Mahi's plan appears by itself. Anyone set up through "I'm not Mahi" starts without one.
+// First open after an update: Mahi's plan appears by itself and an older plan gets the newer fields.
+// Anyone set up through "I'm not Mahi" starts without one.
 async function ensureGoalPlan() {
-  if (await getPlan()) return;
+  const existing = await getPlan();
+  if (existing) {
+    if (!existing.goalType) await savePlan({ ...existing, goalType: 'cut', name: existing.name || 'Lean for summer', cardioLabel: existing.cardioLabel || 'Stair master' });
+    return;
+  }
   if (await getSetting('goalPlanOff', false)) return;
   if (await getSetting('needsSetup', false)) return;
-  await savePlan({ ...G.DEFAULTS, createdAt: dateStr(), maintHistory: [] });
-  await takeOver();
+  await savePlan({ ...G.DEFAULTS, name: 'Lean for summer', createdAt: dateStr(), maintHistory: [] });
+  await takeOver('cut');
 }
 
+// Puts a finished or replaced plan in the history list.
+async function archivePlan(plan, today = dateStr()) {
+  const daily = await dailyWeights();
+  const win = daily.filter((d) => d.date >= G.addDays(today, -6) && d.date <= today);
+  const last = daily.length ? daily[daily.length - 1].lb : null;
+  const endWeight = win.length >= 3 ? G.r1(G.mean(win.map((d) => d.lb))) : last;
+  const history = await getHistory();
+  history.push({
+    name: G.planName(plan), goalType: plan.goalType, startDate: plan.startDate, endedOn: today,
+    startWeight: plan.startWeight, targetWeight: plan.targetWeight, endWeight,
+  });
+  await setSetting('goalHistory', history.slice(-20));
+}
+
+// Starts a new goal. Any plan already running is moved to the history first.
 async function createPlan(values) {
-  const plan = { ...G.DEFAULTS, ...values, createdAt: dateStr(), maintHistory: [] };
+  const old = await getPlan();
+  if (old) await archivePlan(old);
+  const plan = { ...G.DEFAULTS, fatPct: 0.27, ...values, createdAt: dateStr(), maintHistory: [] };
   await savePlan(plan);
   await setSetting('goalPlanOff', false);
-  await takeOver();
+  await takeOver(plan.goalType);
   return plan;
 }
 
-/* ---- Stair master ---- */
+async function removePlan() {
+  const old = await getPlan();
+  if (old) await archivePlan(old);
+  await setSetting('goalPlan', null);
+  await setSetting('goalPlanOff', true);
+}
+
+/* ---- Training days, used for the weekly scorecard and the print view ---- */
+function shortLabel(title) {
+  const t = String(title || '').trim().toUpperCase();
+  if (!t) return 'LIFT';
+  if (t.length <= 9) return t;
+  const first = t.split(/\s+/)[0];
+  return first.length <= 9 ? first : first.slice(0, 9);
+}
+async function liftInfo() {
+  const days = await getDays();
+  const order = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+  const labels = order.map((k) => { const d = days.find((x) => x.key === k); return d ? shortLabel(d.title) : null; });
+  const names = days.filter((d) => order.includes(d.key)).sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key)).map((d) => DAY_NAMES[d.key]);
+  const text = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0] || '';
+  return { count: names.length, labels, text };
+}
+
+/* ---- Cardio (stair master, bike, anything the plan names) ---- */
 async function stairLogs() {
   return (await getAll('cardio')).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
 }
@@ -1136,7 +1186,7 @@ async function applyPlanTargets(today = dateStr(), withMaintenance = true) {
   if (t.kcal === wk.kcal && t.protein === wk.protein) return wk;
   const rows = await getAll('nutritionTargets');
   const same = rows.find((r) => r.effectiveDate === today && String(r.reason || '').startsWith('Goal plan'));
-  const fat = t.fat || 70;
+  const fat = plan.fatPct ? Math.round((wk.kcal * plan.fatPct) / 9) : (t.fat || 70);
   await put('nutritionTargets', {
     ...(same ? { id: same.id } : {}),
     effectiveDate: today, kcal: wk.kcal, protein: wk.protein, fat, carbs: carbsFor(wk.kcal, wk.protein, fat),
@@ -1180,7 +1230,241 @@ async function weekStats(plan, wk, today) {
   };
 }
 
-return { getPlan, savePlan, ensureGoalPlan, createPlan, stairLogs, logStair, stairByDate, applyPlanTargets, weekStats };
+return {
+  getPlan, savePlan, getHistory, ensureGoalPlan, createPlan, removePlan, archivePlan, liftInfo,
+  stairLogs, logStair, stairByDate, applyPlanTargets, weekStats,
+};
+})();
+
+/* ===== js/goalform.js ===== */
+__m['js/goalform.js'] = (function () {
+// The goal form, used in the Goal tab and in first time setup so both ask the same questions.
+const { suggestTargets } = __m['js/goals.js'];
+const { esc, fmtDate } = __m['js/ui.js'];
+const G = window.GoalCore;
+
+const floorFor = (maintenance) => Math.max(1400, Math.round((maintenance * 0.8) / 50) * 50);
+
+// Starting values for a goal of this kind, from a weight and activity level.
+function defaultsFor(type, weight, activity, today) {
+  const s = suggestTargets(type, weight, activity || 'moderate');
+  const p = {
+    goalType: type, name: '', startWeight: weight, targetWeight: G.suggestGoalWeight(type, weight),
+    pace: type === 'bulk' ? 'steady' : 'fast', startDate: G.mondayOf(today),
+    maintenance: s.maintenance, protein: s.protein, floorKcal: floorFor(s.maintenance),
+    stairSessions: type === 'cut' ? 2 : 0, stairMinutes: 30, holdStairSessions: 2,
+    kcalPerStairMin: 7, cardioLabel: 'Cardio',
+  };
+  p.deadline = G.defaultDeadline(p);
+  return p;
+}
+
+function formHtml({ idp, withType, withStart, p }) {
+  const seg = (attr, v, label, cur) => `<button type="button" class="seg ${v === cur ? 'on' : ''}" data-${attr}="${v}">${label}</button>`;
+  return `
+    ${withType ? `<div class="field">Goal</div>
+      <div class="segs">${Object.entries(G.GOAL_TYPES).map(([k, t]) => seg('gtype', k, t.label, p.goalType)).join('')}</div>` : ''}
+    <div class="grid2">
+      ${withStart ? `<label class="field">Start weight lb<input id="${idp}-start" inputmode="decimal" value="${p.startWeight}"></label>` : ''}
+      <label class="field" id="${idp}-targetwrap" style="${p.goalType === 'maintain' ? 'display:none' : ''}">Goal weight lb<input id="${idp}-target" inputmode="decimal" value="${p.targetWeight}"></label>
+    </div>
+    <div class="field">Pace</div>
+    <div class="segs">${seg('gpace', 'fast', 'Fast', p.pace)}${seg('gpace', 'steady', 'Steady', p.pace)}</div>
+    <div class="grid2">
+      <label class="field">Cardio sessions a week<input id="${idp}-sess" inputmode="numeric" value="${p.stairSessions}"></label>
+      <label class="field">Minutes each<input id="${idp}-min" inputmode="numeric" value="${p.stairMinutes}"></label>
+    </div>
+    <div class="small muted" id="${idp}-prev" style="margin-top:8px;line-height:1.45"></div>
+    <details class="more">
+      <summary>More options</summary>
+      <label class="field">Plan name<input id="${idp}-name" value="${esc(p.name || '')}" placeholder="Optional"></label>
+      <div class="grid2">
+        <label class="field">Cardio name<input id="${idp}-label" value="${esc(p.cardioLabel || 'Cardio')}"></label>
+        <label class="field">Cardio kcal a minute<input id="${idp}-kpm" inputmode="decimal" value="${p.kcalPerStairMin}"></label>
+      </div>
+      <div class="grid2">
+        <label class="field">Protein g<input id="${idp}-pro" inputmode="numeric" value="${p.protein}"></label>
+        <label class="field">Maintenance kcal<input id="${idp}-maint" inputmode="numeric" value="${p.maintenance}"></label>
+      </div>
+      <div class="grid2">
+        <label class="field">Start Monday<input id="${idp}-date" type="date" value="${p.startDate}"></label>
+        <label class="field">End date<input id="${idp}-dead" type="date" value="${p.deadline}"></label>
+      </div>
+      <div class="small muted" style="margin-top:8px;line-height:1.45">Maintenance is how many calories keep your weight flat. It is an estimate, and the app corrects it from your real weight and food after two weeks.</div>
+    </details>`;
+}
+
+// Wires up a form already on the screen. Returns controls for the screen that owns it.
+//   o.p          starting values        o.isNew       true when making a brand new goal
+//   o.withStart  start weight is a field here (otherwise the owner supplies it with setBase)
+//   o.activity   function that returns the activity level
+function mount(root, o) {
+  const i = o.idp;
+  const q = (s) => root.querySelector(`#${i}-${s}`);
+  const num = (s) => parseFloat(String(q(s).value).replace(',', '.'));
+  const int = (s) => parseInt(q(s).value, 10);
+  const st = { type: o.p.goalType, pace: o.p.pace, start: o.p.startWeight, touched: new Set(o.isNew ? [] : ['target', 'sess', 'pro', 'maint', 'dead']) };
+  const startW = () => (o.withStart ? num('start') : st.start);
+
+  const current = () => ({
+    ...o.p,
+    goalType: st.type, pace: st.pace, startWeight: startW(),
+    targetWeight: st.type === 'maintain' ? startW() : num('target'),
+    stairSessions: int('sess'), stairMinutes: int('min'),
+    cardioLabel: q('label').value.trim() || 'Cardio', kcalPerStairMin: num('kpm'),
+    protein: int('pro'), maintenance: int('maint'),
+    startDate: G.mondayOf(q('date').value || o.p.startDate), deadline: q('dead').value, name: q('name').value.trim(),
+  });
+
+  const sane = (v) => v.startWeight > 50 && v.targetWeight > 50 && v.stairSessions >= 0 && v.stairMinutes > 0 && v.maintenance > 0 && v.protein > 0 && v.deadline;
+  const refreshSeg = () => {
+    root.querySelectorAll('[data-gtype]').forEach((b) => b.classList.toggle('on', b.dataset.gtype === st.type));
+    root.querySelectorAll('[data-gpace]').forEach((b) => b.classList.toggle('on', b.dataset.gpace === st.pace));
+    const wrap = root.querySelector(`#${i}-targetwrap`);
+    if (wrap) wrap.style.display = st.type === 'maintain' ? 'none' : '';
+  };
+  const recalcDeadline = () => {
+    if (st.touched.has('dead')) return;
+    const v = current();
+    if (sane({ ...v, deadline: 'x' })) q('dead').value = G.defaultDeadline(v);
+  };
+  const preview = () => {
+    const el = q('prev');
+    const v = current();
+    if (!sane(v) || v.deadline <= v.startDate) { el.textContent = ''; return; }
+    const dir = G.dirOf(v.goalType);
+    if ((dir < 0 && v.targetWeight >= v.startWeight) || (dir > 0 && v.targetWeight <= v.startWeight)) {
+      el.textContent = dir < 0 ? 'For a cut, the goal weight needs to be below your start weight.' : 'For a bulk, the goal weight needs to be above your start weight.';
+      return;
+    }
+    const s = G.buildSchedule(v);
+    const w1 = s.weeks[0];
+    el.textContent = dir === 0
+      ? `Hold about ${v.startWeight} lb at ${w1.kcal} kcal a day until ${fmtDate(v.deadline)}.`
+      : `Week 1 is ${w1.kcal} kcal a day. You reach ${v.targetWeight} lb around ${fmtDate(s.reachDate)} (${s.activeWeeks} weeks), then hold until ${fmtDate(v.deadline)}.`;
+  };
+  const resetForType = () => {
+    const w = startW();
+    if (!(w > 50)) return;
+    const d = defaultsFor(st.type, w, o.activity ? o.activity() : 'moderate', G.addDays(q('date').value || o.p.startDate, 0));
+    if (o.isNew || true) {
+      if (st.type !== 'maintain') q('target').value = d.targetWeight;
+      st.pace = d.pace;
+      q('sess').value = d.stairSessions;
+      if (o.isNew) { q('pro').value = d.protein; q('maint').value = d.maintenance; }
+    }
+    st.touched.delete('dead');
+    recalcDeadline();
+    refreshSeg();
+    preview();
+  };
+
+  root.addEventListener('input', (e) => {
+    const id = e.target.id || '';
+    if (!id.startsWith(`${i}-`)) return;
+    const key = id.slice(i.length + 1);
+    st.touched.add(key);
+    if (key === 'start' && o.isNew) {
+      const w = num('start');
+      if (w > 50) {
+        const d = defaultsFor(st.type, w, o.activity ? o.activity() : 'moderate', o.p.startDate);
+        if (!st.touched.has('target') && st.type !== 'maintain') q('target').value = d.targetWeight;
+        if (!st.touched.has('pro')) q('pro').value = d.protein;
+        if (!st.touched.has('maint')) q('maint').value = d.maintenance;
+      }
+    }
+    recalcDeadline();
+    preview();
+  });
+  root.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-gtype]');
+    if (t) { st.type = t.dataset.gtype; return resetForType(); }
+    const p = e.target.closest('[data-gpace]');
+    if (p) { st.pace = p.dataset.gpace; st.touched.add('pace'); recalcDeadline(); refreshSeg(); preview(); }
+  });
+  preview();
+
+  return {
+    // Setup screen: the owner changes goal type or weight, and untouched fields follow.
+    setBase(type, weight) {
+      const typeChanged = type !== st.type;
+      st.start = weight;
+      if (typeChanged) { st.type = type; return resetForType(); }
+      const d = defaultsFor(st.type, weight, o.activity ? o.activity() : 'moderate', o.p.startDate);
+      if (!st.touched.has('target') && st.type !== 'maintain') q('target').value = d.targetWeight;
+      if (!st.touched.has('pro')) q('pro').value = d.protein;
+      if (!st.touched.has('maint')) q('maint').value = d.maintenance;
+      recalcDeadline();
+      preview();
+    },
+    read() {
+      const v = current();
+      const dir = G.dirOf(v.goalType);
+      const bad = [
+        ['start', o.withStart && !(v.startWeight > 50 && v.startWeight < 600)],
+        ['target', st.type !== 'maintain' && (!(v.targetWeight > 50 && v.targetWeight < 600) || (dir < 0 && v.targetWeight >= v.startWeight) || (dir > 0 && v.targetWeight <= v.startWeight))],
+        ['sess', !(v.stairSessions >= 0 && v.stairSessions <= 14)],
+        ['min', !(v.stairMinutes > 0 && v.stairMinutes < 240)],
+        ['kpm', !(v.kcalPerStairMin > 1 && v.kcalPerStairMin < 30)],
+        ['pro', !(v.protein >= 40 && v.protein <= 400)],
+        ['maint', !(v.maintenance >= 1200 && v.maintenance <= 5000)],
+        ['dead', !(v.deadline > v.startDate)],
+      ].find((x) => x[1]);
+      if (bad) {
+        const el = q(bad[0]);
+        if (['kpm', 'pro', 'maint', 'dead'].includes(bad[0])) root.querySelector('details.more').open = true;
+        return { bad: el };
+      }
+      if (!o.isNew) return { values: v };
+      return { values: { ...v, floorKcal: floorFor(v.maintenance) } };
+    },
+  };
+}
+
+return { defaultsFor, formHtml, mount };
+})();
+
+/* ===== js/goalprint.js ===== */
+__m['js/goalprint.js'] = (function () {
+// Print view for the plan. Opens full screen, then the browser's print sheet saves a PDF or sends it to a printer.
+const G = window.GoalCore;
+
+async function openPrintView(plan, lift) {
+  const sched = G.buildSchedule(plan);
+  const b = window.GoalPrint.build(G, sched, { liftLabels: lift.labels, liftDaysText: lift.text });
+  const host = document.createElement('div');
+  host.id = 'printview';
+  host.innerHTML = `
+    <style>${b.css}</style>
+    <style media="print">${b.pageCss}</style>
+    <div class="pv-bar">
+      <button class="btn" data-pv="print">Print or save as PDF</button>
+      <button class="btn secondary" data-pv="close">Close</button>
+    </div>
+    <div class="pv-note">Landscape pages. On iPhone, tap Print, then pinch the preview open or use Share and Save to Files.</div>
+    <div class="pv-wrap"><div class="pv-scale"><div class="pp">${b.pages}</div></div></div>`;
+  document.body.appendChild(host);
+
+  const fit = () => {
+    const sc = host.querySelector('.pv-scale');
+    const wrap = host.querySelector('.pv-wrap');
+    const k = Math.min(1, (host.clientWidth - 16) / 1056);
+    sc.style.transform = `scale(${k})`;
+    sc.style.width = '1056px';
+    wrap.style.height = `${Math.ceil(sc.scrollHeight * k)}px`;
+  };
+  fit();
+  const onResize = () => fit();
+  window.addEventListener('resize', onResize);
+  const close = () => { window.removeEventListener('resize', onResize); host.remove(); };
+  host.addEventListener('click', (e) => {
+    const act = e.target.closest('[data-pv]')?.dataset.pv;
+    if (act === 'close') close();
+    if (act === 'print') window.print();
+  });
+}
+
+return { openPrintView };
 })();
 
 /* ===== js/backup.js ===== */
@@ -1348,6 +1632,8 @@ const { put, getSetting, setSetting, dateStr } = __m['js/db.js'];
 const { GOALS, ACTIVITY, suggestTargets } = __m['js/goals.js'];
 const { openSheet, esc } = __m['js/ui.js'];
 const { startFriendSetup } = __m['js/backup.js'];
+const F = __m['js/goalform.js'];
+const P = __m['js/goalplan.js'];
 
 const WEEK = [
   ['mon', 'Monday'], ['tue', 'Tuesday'], ['wed', 'Wednesday'], ['thu', 'Thursday'],
@@ -1408,7 +1694,14 @@ async function render(el) {
       </div>
     </div>
 
-    <div class="card">
+    <div class="card" id="plancard" style="display:none">
+      <h3>Goal plan</h3>
+      <label class="check-line" style="margin:0"><input type="checkbox" id="s-plan"> Build me a week by week plan</label>
+      <div class="small muted" style="margin-top:6px;line-height:1.45">Calories for every week, weight checkpoints, a cardio schedule and a printable calendar. It re checks itself from your real weight and food.</div>
+      <div id="planform" style="display:none;margin-top:10px"></div>
+    </div>
+
+    <div class="card" id="targetscard">
       <h3>Daily targets</h3>
       <div class="grid2">
         <label class="field" style="margin-top:0">Calories<input id="s-kcal" inputmode="numeric" placeholder="kcal"></label>
@@ -1421,9 +1714,35 @@ async function render(el) {
     <button class="btn" data-act="finish">Finish setup</button>`;
 
   let goal = null;
+  let planForm = null;
   const touched = { kcal: false, pro: false };
+  const PLAN_TYPES = ['cut', 'bulk', 'maintain'];
+  const weightNow = () => parseFloat(el.querySelector('#s-weight').value.replace(',', '.'));
+  const planOn = () => el.querySelector('#s-plan').checked && PLAN_TYPES.includes(goal);
+  // Shows or hides the plan form to match the goal, weight and tick box.
+  const syncPlan = () => {
+    const card = el.querySelector('#plancard');
+    const box = el.querySelector('#planform');
+    card.style.display = PLAN_TYPES.includes(goal) ? '' : 'none';
+    const on = planOn();
+    el.querySelector('#targetscard').style.display = on ? 'none' : '';
+    const w = weightNow();
+    if (!on) { box.style.display = 'none'; return; }
+    box.style.display = '';
+    if (!(w > 50 && w < 600)) {
+      planForm = null;
+      box.innerHTML = '<div class="small muted">Enter your current weight above and the plan fills in.</div>';
+      return;
+    }
+    if (!planForm) {
+      const p = F.defaultsFor(goal, w, el.querySelector('#s-act').value, dateStr());
+      box.innerHTML = F.formHtml({ idp: 'sp', withType: false, withStart: false, p });
+      planForm = F.mount(box, { idp: 'sp', p, isNew: true, withStart: false, activity: () => el.querySelector('#s-act').value });
+    } else planForm.setBase(goal, w);
+  };
   const refresh = () => {
     const w = parseFloat(el.querySelector('#s-weight').value.replace(',', '.'));
+    syncPlan();
     if (!goal || !(w > 50)) return;
     const t = suggestTargets(goal, w, el.querySelector('#s-act').value);
     if (!touched.kcal) el.querySelector('#s-kcal').value = t.kcal;
@@ -1436,7 +1755,10 @@ async function render(el) {
     if (e.target.id === 's-pro') touched.pro = true;
     if (e.target.id === 's-weight') refresh();
   };
-  el.onchange = (e) => { if (e.target.id === 's-act') refresh(); };
+  el.onchange = (e) => {
+    if (e.target.id === 's-act') refresh();
+    if (e.target.id === 's-plan') syncPlan();
+  };
 
   el.onclick = async (e) => {
     const g = e.target.closest('[data-goal]');
@@ -1444,7 +1766,10 @@ async function render(el) {
       goal = g.dataset.goal;
       el.querySelectorAll('[data-goal]').forEach((b) => b.classList.toggle('on', b === g));
       el.querySelector('#goalhint').textContent = GOALS[goal].hint + '.';
-      return refresh();
+      planForm = null;
+      refresh();
+      syncPlan();
+      return;
     }
     if (e.target.closest('[data-act]')?.dataset.act !== 'finish') return;
     if (!goal) return alert('Pick your goal first.');
@@ -1453,7 +1778,16 @@ async function render(el) {
     const protein = parseInt(el.querySelector('#s-pro').value, 10);
     const keys = [...el.querySelectorAll('[data-day]')].filter((c) => c.checked).map((c) => c.dataset.day);
     if (!keys.length) return alert('Pick at least one training day.');
-    if (!(kcal > 0) || !(protein > 0)) {
+    const wantPlan = planOn();
+    let planValues = null;
+    if (wantPlan) {
+      if (!(wt > 50 && wt < 600)) { el.querySelector('#s-weight').classList.add('shake'); return; }
+      if (!planForm) syncPlan();
+      const r = planForm.read();
+      if (r.bad) { r.bad.classList.add('shake'); return; }
+      planValues = r.values;
+    }
+    if (!wantPlan && (!(kcal > 0) || !(protein > 0))) {
       (!(kcal > 0) ? el.querySelector('#s-kcal') : el.querySelector('#s-pro')).classList.add('shake');
       return;
     }
@@ -1464,14 +1798,18 @@ async function render(el) {
     }));
     const fat = Math.round((kcal * 0.28) / 9);
     const carbs = Math.max(0, Math.round((kcal - protein * 4 - fat * 9) / 4));
-    await put('nutritionTargets', { effectiveDate: dateStr(), kcal, protein, fat, carbs, reason: 'Setup' });
+    if (!wantPlan) await put('nutritionTargets', { effectiveDate: dateStr(), kcal, protein, fat, carbs, reason: 'Setup' });
     await setSetting('goal', goal);
     await setSetting('activity', el.querySelector('#s-act').value);
     if (wt > 50 && wt < 600) await put('weights', { date: dateStr(), time: '07:00', lb: Math.round(wt * 10) / 10 });
     await setSetting('days', days);
     await setSetting('userName', el.querySelector('#s-name').value.trim());
     await setSetting('needsSetup', false);
-    location.hash = '#/today';
+    if (wantPlan) {
+      await P.createPlan(planValues);
+      await P.applyPlanTargets(dateStr(), false);
+    }
+    location.hash = wantPlan ? '#/goal' : '#/today';
     location.reload();
   };
 }
@@ -1773,14 +2111,15 @@ return { summaryLine, weighInHtml, proteinNote, saveWeighIn, weightChart, waistC
 
 /* ===== js/screens/goal.js ===== */
 __m['js/screens/goal.js'] = (function () {
-// Goal tab, the home screen: where you are, what this week asks of you, and the road ahead.
-const { getAll, remove, put, setSetting, dateStr, parseDate } = __m['js/db.js'];
+// Goal tab: where you are, what this week asks of you, and the road ahead.
+// Works for a cut, a lean bulk or a hold, for anyone using the app.
+const { getAll, remove, setSetting, getSetting, dateStr, parseDate } = __m['js/db.js'];
 const { esc, openSheet, fmtDate, dayNum } = __m['js/ui.js'];
 const { dailyWeights, avgWindow, movingAvg, targetFor, foodTotals } = __m['js/stats.js'];
 const { chartSvg, COLORS, autoFmt } = __m['js/charts.js'];
 const { weighInHtml, saveWeighIn } = __m['js/screens/weight.js'];
-const { suggestTargets } = __m['js/goals.js'];
-const { getSetting } = __m['js/db.js'];
+const F = __m['js/goalform.js'];
+const { openPrintView } = __m['js/goalprint.js'];
 const P = __m['js/goalplan.js'];
 const G = window.GoalCore;
 
@@ -1789,6 +2128,7 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 const n1 = (x) => (Math.round(x * 10) / 10).toFixed(1);
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 const wkRange = (w) => `${fmtDate(w.start)} to ${fmtDate(w.end)}`;
+const PHASE_LABEL = { cut: 'Cutting phase', bulk: 'Bulking phase', hold: 'Hold phase' };
 
 function bar(frac, cls = '') {
   return `<div class="bar ${cls}"><i style="width:${Math.round(clamp01(frac) * 100)}%"></i></div>`;
@@ -1828,22 +2168,31 @@ function roadChart(plan, sched, daily) {
 }
 
 function planWhy(plan, wk, sched) {
+  const cardio = plan.cardioLabel || 'Cardio';
+  const perDay = Math.round(sched.stairPerDay);
   if (wk.phase === 'hold') {
-    return `Goal weight reached, so you eat at your maintenance of about ${plan.maintenance} kcal and keep lifting. Stair master drops to ${wk.stairSessions} easy sessions a week.`;
+    if (sched.dir === 0) return `You are holding your weight, so you eat at maintenance, about ${plan.maintenance} kcal a day, and keep lifting.`;
+    return `Goal weight reached, so you eat at your maintenance of about ${plan.maintenance} kcal and keep lifting.${wk.stairSessions ? ` ${cardio} ${sched.dir < 0 ? 'drops to' : 'stays at'} ${wk.stairSessions} easy sessions a week.` : ''}`;
   }
-  const deficit = Math.round((G.KCAL_PER_LB / 7) * wk.loss);
-  return `Maintenance is about ${plan.maintenance} kcal. Losing ${n1(wk.loss)} lb a week needs a deficit of about ${deficit} kcal a day. Your stair master sessions cover about ${Math.round(sched.stairPerDay)} kcal a day of that, so you eat ${wk.kcal} kcal.`;
+  const amount = Math.round((G.KCAL_PER_LB / 7) * wk.rate);
+  if (sched.dir < 0) {
+    return `Maintenance is about ${plan.maintenance} kcal. Losing ${n1(wk.rate)} lb a week needs a deficit of about ${amount} kcal a day.${perDay ? ` Your ${cardio.toLowerCase()} sessions cover about ${perDay} kcal a day of that, so you eat ${wk.kcal} kcal.` : ` So you eat ${wk.kcal} kcal.`}`;
+  }
+  return `Maintenance is about ${plan.maintenance} kcal. Gaining ${n1(wk.rate)} lb a week needs a surplus of about ${amount} kcal a day.${perDay ? ` Your ${cardio.toLowerCase()} sessions burn about ${perDay} kcal a day, so you eat ${wk.kcal} kcal.` : ` So you eat ${wk.kcal} kcal.`}`;
 }
 
 async function render(el) {
   const today = dateStr();
   const plan = await P.getPlan();
+  const header = `<div class="header"><h1>Goal</h1><a class="icon-btn" href="#/settings" aria-label="Settings">${GEAR}</a></div>`;
 
   if (!plan) {
+    const history = await P.getHistory();
     el.innerHTML = `
-      <div class="header"><h1>Goal</h1><a class="icon-btn" href="#/settings" aria-label="Settings">${GEAR}</a></div>
-      <p class="sub">Set a goal weight and the app builds the plan: calories each week, weight checkpoints and a stair master schedule.</p>
-      <div class="card"><button class="btn" data-act="create">Create my plan</button></div>`;
+      ${header}
+      <p class="sub">Set a goal weight and the app builds the plan: calories each week, weight checkpoints and a cardio schedule. It works for cutting, a lean bulk or holding your weight.</p>
+      <div class="card"><button class="btn" data-act="create">Create my plan</button></div>
+      ${historyCard(history)}`;
     el.onclick = (e) => { if (e.target.closest('[data-act="create"]')) goalSheet(null, () => render(el)); };
     return;
   }
@@ -1851,40 +2200,45 @@ async function render(el) {
   await P.applyPlanTargets(today);
   const plan2 = await P.getPlan();
   const sched = G.buildSchedule(plan2);
+  const dir = sched.dir;
   const idx = G.weekIndex(plan2, today);
   const wk = G.weekFor(sched, today) || sched.weeks[0];
   const started = idx >= 1;
+  const finished = idx > sched.weeks.length;
   const daily = await dailyWeights();
+  const lift = await P.liftInfo();
+  const history = await P.getHistory();
 
   // Current weight: 7 day average when there are at least 3 weigh ins, otherwise the latest one.
   const win = daily.filter((d) => d.date >= G.addDays(today, -6) && d.date <= today);
   const latest = [...daily].reverse().find((d) => d.date <= today);
   const reliable = win.length >= 3;
   const cur = reliable ? avgWindow(daily, today, 7) : latest ? latest.lb : plan2.startWeight;
-  const total = plan2.startWeight - plan2.targetWeight;
-  const lost = plan2.startWeight - cur;
-  const frac = total > 0 ? lost / total : 1;
-  const toGo = Math.max(0, cur - plan2.targetWeight);
+  const total = Math.abs(plan2.targetWeight - plan2.startWeight);
+  const moved = dir * (cur - plan2.startWeight);
+  const frac = total > 0 ? moved / total : 1;
+  const toGo = Math.max(0, dir * (plan2.targetWeight - cur));
 
   // On track, ahead or behind.
   let status = '';
   let statusCls = 'muted';
-  let behindHint = false;
+  let hint = '';
   if (!started) {
     status = `Starts Monday, ${fmtDate(plan2.startDate)}. Week 1 target is ${n1(sched.weeks[0].checkpoint)} lb.`;
   } else if (reliable) {
-    const diff = cur - G.expectedWeight(sched, today);
-    if (diff >= 1) { status = `Behind plan by ${n1(diff)} lb`; statusCls = 'low'; behindHint = true; }
-    else if (diff <= -1) { status = `Ahead of plan by ${n1(-diff)} lb`; statusCls = 'ok'; }
-    else { status = 'On track'; statusCls = 'ok'; }
+    const st = G.statusFor(dir, cur - G.expectedWeight(sched, today));
+    status = st.label;
+    statusCls = st.kind === 'ok' ? 'ok' : st.kind === 'warn' ? 'warnc' : 'low';
+    if (st.behind) hint = 'The plan re checks your calories every week from your real food and weight, so log both every day and it corrects itself.';
+    if (st.fast) hint = 'Gaining much faster than planned is mostly fat. If it keeps up, the weekly re check will trim your calories.';
   } else {
     status = 'Log at least 3 weigh ins this week to see if you are on track.';
   }
-  const proj = started ? G.projectFinish({ weights: daily, today, target: plan2.targetWeight, current: cur }) : null;
+  const proj = started ? G.projectFinish({ weights: daily, today, target: plan2.targetWeight, current: cur, dir }) : null;
   let projLine = '';
-  if (proj && proj.reached) projLine = 'Goal weight reached. Now hold it and keep building.';
+  if (proj && proj.reached) projLine = 'Goal weight reached. Now hold it and keep training.';
   else if (proj && proj.date) projLine = `At your real pace of ${n1(proj.lbPerWeek)} lb a week you reach ${plan2.targetWeight} lb around ${fmtDate(proj.date)}.`;
-  else if (proj && proj.stalled) projLine = 'No clear downward trend yet. Give it two full weeks of logging.';
+  else if (proj && proj.stalled) projLine = 'No clear trend toward the goal yet. Give it two full weeks of logging.';
 
   // This week.
   const s = started ? await P.weekStats(plan2, wk, today) : null;
@@ -1892,6 +2246,7 @@ async function render(el) {
   const tgt = await targetFor(today);
   const weekKcal = started ? tgt.kcal : wk.kcal;
   const left = Math.round(weekKcal - food.kcal);
+  const cardio = plan2.cardioLabel || 'Cardio';
 
   const lastMaint = (plan2.maintHistory || []).slice(-1)[0];
   const maintNote = lastMaint
@@ -1899,12 +2254,13 @@ async function render(el) {
     : 'After two weeks of logging food and weight, the app re checks your maintenance from your real results and adjusts calories on its own.';
 
   const weighCard = weighInHtml(daily, today, '');
+  const hasCardio = wk.stairSessions > 0;
 
   const thisWeek = `
     <div class="card">
       <h3>Week ${wk.n} of ${sched.weeks.length}${started ? '' : ' (next)'}</h3>
       <h2>${wkRange(wk)}</h2>
-      <div class="small muted">${wk.phase === 'cut' ? 'Cutting phase' : 'Hold and build phase'}</div>
+      <div class="small muted">${PHASE_LABEL[wk.phase]}</div>
       <div class="stats" style="margin-top:14px">
         <div><b>${wk.kcal}</b><span>kcal a day</span></div>
         <div><b>${wk.protein}</b><span>g protein</span></div>
@@ -1914,13 +2270,13 @@ async function render(el) {
       ${s ? `
       <div style="margin-top:12px">
         ${scoreRow('Weigh ins', s.weighIns, 7, s.daysSoFar < 7 ? 'Every morning, same conditions.' : '')}
-        ${scoreRow('Lifting sessions', s.lifts, 3)}
-        ${scoreRow(`Stair master (${wk.stairMinutes} min each)`, s.stairCount, wk.stairSessions, `${s.stairMinutes} minutes logged. Steady pace you could still talk at.`)}
+        ${lift.count ? scoreRow('Lifting sessions', s.lifts, lift.count) : ''}
+        ${hasCardio ? scoreRow(`${esc(cardio)} (${wk.stairMinutes} min each)`, s.stairCount, wk.stairSessions, `${s.stairMinutes} minutes logged. Steady pace you could still talk at.`) : ''}
         ${scoreRow('Days on your calorie target', s.onTarget, s.daysSoFar, s.avgKcal ? `Average ${s.avgKcal} kcal over ${s.logged} logged days. On target means between 300 under and 100 over.` : 'Log your food to see this.')}
         ${scoreRow('Days protein hit', s.proteinHit, s.daysSoFar)}
         ${scoreRow('Waist measured', s.waistDone ? 1 : 0, 1, 'Sunday morning, same spot, relaxed.')}
       </div>` : ''}
-      <button class="btn" data-act="stair">Log stair master</button>
+      <button class="btn" data-act="stair">Log ${esc(cardio.toLowerCase())}</button>
     </div>`;
 
   const todayCard = `
@@ -1949,8 +2305,11 @@ async function render(el) {
     if (done) {
       const a = avgWindow(daily, w.end, 7);
       const c = daily.filter((d) => d.date >= G.addDays(w.end, -6) && d.date <= w.end).length;
-      if (a !== null && c >= 3) { actual = n1(a); cls = a <= w.checkpoint + 0.6 ? 'ok' : 'low'; }
-      else actual = 'n/a';
+      if (a !== null && c >= 3) {
+        actual = n1(a);
+        const off = dir * (a - w.checkpoint);       // positive means past the checkpoint in the goal direction
+        cls = dir === 0 ? (Math.abs(a - w.checkpoint) <= 1 ? 'ok' : 'low') : off >= -0.6 ? 'ok' : 'low';
+      } else actual = 'n/a';
     }
     return `
       <div class="wkrow ${isNow ? 'now' : ''} ${w.milestone ? 'mile' : ''}">
@@ -1962,23 +2321,36 @@ async function render(el) {
       </div>`;
   }).join('');
 
+  const heroTitle = dir === 0 ? `Holding ${n1(plan2.startWeight)} lb` : `Road to ${n1(plan2.targetWeight)} lb`;
+  const movedText = dir === 0
+    ? `Plan weight ${n1(plan2.startWeight)} lb`
+    : `${n1(Math.abs(moved))} lb ${moved >= 0 ? (dir < 0 ? 'down' : 'up') : (dir < 0 ? 'up' : 'down')}, ${n1(toGo)} lb to go`;
+
+  const completeCard = finished ? `
+    <div class="card">
+      <h3>Plan complete</h3>
+      <div class="small muted" style="line-height:1.45">${esc(G.planName(plan2))} ran ${fmtDate(plan2.startDate)} to ${fmtDate(sched.endDate)}. You are still on the hold targets. Ready for the next one?</div>
+      <button class="btn" data-act="newgoal">Start a new goal</button>
+    </div>` : '';
+
   el.innerHTML = `
-    <div class="header"><h1>Goal</h1><a class="icon-btn" href="#/settings" aria-label="Settings">${GEAR}</a></div>
-    <p class="sub">Lean and defined by summer</p>
+    ${header}
+    <p class="sub">${esc(G.planName(plan2))}</p>
     ${weighCard}
+    ${completeCard}
 
     <div class="card goalhero">
-      <h3>Road to ${plan2.targetWeight} lb</h3>
+      <h3>${heroTitle}</h3>
       <div class="goalnums">
         <div><div class="bigno">${n1(cur)}</div><div class="small muted">${reliable ? '7 day average' : latest ? 'latest weigh in' : 'start weight'}</div></div>
-        <div class="r"><div class="bigno">${n1(plan2.targetWeight)}</div><div class="small muted">goal weight</div></div>
+        ${dir === 0 ? '' : `<div class="r"><div class="bigno">${n1(plan2.targetWeight)}</div><div class="small muted">goal weight</div></div>`}
       </div>
-      <div style="margin:12px 0 6px">${bar(frac, 'ok')}</div>
-      <div class="small muted">${lost >= 0 ? `${n1(lost)} lb down` : `${n1(-lost)} lb up`}, ${n1(toGo)} lb to go</div>
+      ${dir === 0 ? '' : `<div style="margin:12px 0 6px">${bar(frac, 'ok')}</div>`}
+      <div class="small muted" style="${dir === 0 ? 'margin-top:8px' : ''}">${movedText}</div>
       <div class="status ${statusCls}">${esc(status)}</div>
-      ${behindHint ? '<div class="small muted" style="margin-top:6px;line-height:1.45">The plan re checks your calories every week from your real food and weight, so log both every day and it corrects itself. Stair master sessions matter most when you are behind.</div>' : ''}
+      ${hint ? `<div class="small muted" style="margin-top:6px;line-height:1.45">${hint}</div>` : ''}
       ${projLine ? `<div class="small muted" style="margin-top:6px">${esc(projLine)}</div>` : ''}
-      <div class="small muted" style="margin-top:6px">Plan reaches ${n1(plan2.targetWeight)} lb on ${fmtDate(sched.reachDate)}. Deadline ${fmtDate(plan2.deadline)}.</div>
+      <div class="small muted" style="margin-top:6px">${dir === 0 ? `Plan runs to ${fmtDate(plan2.deadline)}.` : `Plan reaches ${n1(plan2.targetWeight)} lb on ${fmtDate(sched.reachDate)}. Ends ${fmtDate(plan2.deadline)}.`}</div>
     </div>
 
     ${thisWeek}
@@ -2001,9 +2373,10 @@ async function render(el) {
     <div class="card">
       <h3>Calories and the plan</h3>
       <div class="small muted" style="line-height:1.45">${esc(maintNote)} Calories on the Food tab follow this plan, so change them here, not in Settings.</div>
-      <a class="btn secondary" href="goal-calendar.pdf" style="text-decoration:none;text-align:center;line-height:52px">Printable calendar (PDF)</a>
+      <button class="btn secondary" data-act="print">Print calendar</button>
       <button class="btn secondary" data-act="edit">Edit goal and pace</button>
-    </div>`;
+    </div>
+    ${historyCard(history)}`;
 
   el.onclick = async (e) => {
     const b = e.target.closest('[data-act]');
@@ -2012,16 +2385,35 @@ async function render(el) {
     if (act === 'save-weight') return saveWeighIn(el, () => render(el));
     if (act === 'stair') return stairSheet(plan2, () => render(el));
     if (act === 'edit') return goalSheet(plan2, () => render(el));
+    if (act === 'newgoal') return goalSheet(null, () => render(el), { fresh: plan2 });
+    if (act === 'print') return openPrintView(plan2, lift);
   };
 }
 
-/* ---- Stair master sheet ---- */
+function historyCard(history) {
+  if (!history.length) return '';
+  const label = { cut: 'Cut', bulk: 'Lean bulk', maintain: 'Hold' };
+  return `
+    <div class="card">
+      <details>
+        <summary>Past goals</summary>
+        ${[...history].reverse().map((h) => `
+          <div class="score">
+            <div class="top"><span>${esc(h.name)}</span><span class="muted">${label[h.goalType] || ''}</span></div>
+            <div class="small muted">${fmtDate(h.startDate)} to ${fmtDate(h.endedOn)}, ${n1(h.startWeight)} lb${h.endWeight ? ` to ${n1(h.endWeight)} lb` : ''}, goal was ${n1(h.targetWeight)} lb</div>
+          </div>`).join('')}
+      </details>
+    </div>`;
+}
+
+/* ---- Cardio log sheet ---- */
 async function stairSheet(plan, done) {
   const today = dateStr();
+  const cardio = plan.cardioLabel || 'Cardio';
   const logs = (await P.stairLogs()).slice(-6).reverse();
   const { root, close } = openSheet(`
-    <h2>Stair master</h2>
-    <div class="muted small" style="line-height:1.45">Steady pace you could still talk at. The plan counts about ${plan.kcalPerStairMin} kcal a minute, which is cautious.</div>
+    <h2>${esc(cardio)}</h2>
+    <div class="muted small" style="line-height:1.45">Steady pace you could still talk at. The plan counts about ${plan.kcalPerStairMin} kcal a minute.</div>
     <div class="grid2">
       <label class="field">Minutes<input id="st-min" inputmode="numeric" value="${plan.stairMinutes}"></label>
       <label class="field">Date<input id="st-date" type="date" value="${today}"></label>
@@ -2047,96 +2439,54 @@ async function stairSheet(plan, done) {
 }
 
 /* ---- Create or edit the goal ---- */
-async function goalSheet(plan, done) {
+// plan null means a new goal. opts.fresh is the plan being replaced, when there is one.
+async function goalSheet(plan, done, opts = {}) {
   const today = dateStr();
   const isNew = !plan;
   const daily = await dailyWeights();
-  const latest = daily.length ? daily[daily.length - 1].lb : '';
-  const act = await getSetting('activity', 'moderate');
-  const nextMon = G.mondayOf(today) === today ? today : G.addDays(G.mondayOf(today), 7);
-  const p = plan || {
-    ...G.DEFAULTS,
-    startDate: nextMon,
-    startWeight: latest || '',
-    targetWeight: '',
-    deadline: G.addDays(nextMon, 24 * 7 - 1),
-    maintenance: latest ? suggestTargets('maintain', latest, act).maintenance : G.DEFAULTS.maintenance,
-  };
-  let pace = p.pace;
+  const win = daily.filter((d) => d.date >= G.addDays(today, -6) && d.date <= today);
+  const latest = daily.length ? daily[daily.length - 1].lb : null;
+  const now = win.length >= 3 ? G.r1(G.mean(win.map((d) => d.lb))) : latest;
+  const activity = await getSetting('activity', 'moderate');
+  let p = plan;
+  if (isNew) {
+    const prev = opts.fresh;
+    const type = prev ? (prev.goalType === 'cut' ? 'bulk' : 'cut') : 'cut';
+    p = F.defaultsFor(type, now || 160, activity, today);
+    if (!now) p.startWeight = '';
+    p.cardioLabel = prev ? prev.cardioLabel : p.cardioLabel;
+  }
   const { root, close } = openSheet(`
-    <h2>${isNew ? 'Create your plan' : 'Edit goal and pace'}</h2>
-    <div class="grid2">
-      <label class="field">Start weight lb<input id="g-start" inputmode="decimal" value="${p.startWeight}"></label>
-      <label class="field">Goal weight lb<input id="g-target" inputmode="decimal" value="${p.targetWeight}"></label>
-    </div>
-    <div class="grid2">
-      <label class="field">Start Monday<input id="g-date" type="date" value="${p.startDate}"></label>
-      <label class="field">Deadline<input id="g-dead" type="date" value="${p.deadline}"></label>
-    </div>
-    <div class="field">Pace</div>
-    <div class="segs" id="g-pace">
-      <button class="seg ${pace === 'fast' ? 'on' : ''}" data-pace="fast">Fast, up to 1 lb a week</button>
-      <button class="seg ${pace === 'steady' ? 'on' : ''}" data-pace="steady">Steady, about 0.7</button>
-    </div>
-    <div class="grid2">
-      <label class="field">Stair sessions a week<input id="g-sess" inputmode="numeric" value="${p.stairSessions}"></label>
-      <label class="field">Minutes each<input id="g-min" inputmode="numeric" value="${p.stairMinutes}"></label>
-    </div>
-    <div class="grid2">
-      <label class="field">Protein g<input id="g-pro" inputmode="numeric" value="${p.protein}"></label>
-      <label class="field">Maintenance kcal<input id="g-maint" inputmode="numeric" value="${p.maintenance}"></label>
-    </div>
-    <div class="small muted" style="margin-top:8px;line-height:1.45">Maintenance is how many calories keep your weight flat. It is an estimate and the app corrects it from your real weight and food after two weeks.</div>
+    <h2>${isNew ? (opts.fresh ? 'Start a new goal' : 'Create your plan') : 'Edit goal and pace'}</h2>
+    ${F.formHtml({ idp: 'g', withType: true, withStart: true, p })}
     <button class="btn" data-act="save">${isNew ? 'Create plan' : 'Save'}</button>
-    ${isNew ? '' : '<button class="btn secondary" data-act="restart">Restart plan from this week</button><button class="btn secondary" data-act="off" style="color:#FBBF24">Turn off the plan</button>'}
+    ${isNew ? '' : `<button class="btn secondary" data-act="restart">Restart plan from this week</button>
+      <button class="btn secondary" data-act="newgoal">Start a new goal</button>
+      <button class="btn secondary" data-act="off" style="color:#FBBF24">Turn off the plan</button>`}
     <button class="btn secondary" data-act="cancel">Cancel</button>`);
+  const form = F.mount(root, { idp: 'g', withType: true, withStart: true, p, isNew, activity: () => activity });
 
-  const num = (id) => parseFloat(root.querySelector(id).value.replace(',', '.'));
   const armed = {};
   root.addEventListener('click', async (e) => {
-    const pb = e.target.closest('[data-pace]');
-    if (pb) {
-      pace = pb.dataset.pace;
-      root.querySelectorAll('[data-pace]').forEach((b) => b.classList.toggle('on', b === pb));
-      return;
-    }
     const btn = e.target.closest('[data-act]');
     if (!btn) return;
     const a = btn.dataset.act;
     if (a === 'cancel') return close();
+    if (a === 'newgoal') { close(); return goalSheet(null, done, { fresh: plan }); }
 
     if (a === 'restart' || a === 'off') {
       if (!armed[a]) { armed[a] = true; btn.textContent = 'Tap again to confirm'; return; }
-      if (a === 'off') {
-        await remove('settings', 'goalPlan');
-        await setSetting('goalPlanOff', true);
-      } else {
-        const win = daily.filter((d) => d.date >= G.addDays(today, -6));
-        const now = win.length >= 3 ? avgWindow(daily, today, 7) : latest;
-        await P.savePlan({ ...plan, startDate: G.mondayOf(today), startWeight: now ? G.r1(now) : plan.startWeight, createdAt: today });
-      }
+      if (a === 'off') await P.removePlan();
+      else await P.savePlan({ ...plan, startDate: G.mondayOf(today), startWeight: now ? G.r1(now) : plan.startWeight, createdAt: today });
       close();
       return done();
     }
 
     if (a !== 'save') return;
-    const v = {
-      startWeight: num('#g-start'), targetWeight: num('#g-target'),
-      stairSessions: parseInt(root.querySelector('#g-sess').value, 10),
-      stairMinutes: parseInt(root.querySelector('#g-min').value, 10),
-      protein: parseInt(root.querySelector('#g-pro').value, 10),
-      maintenance: parseInt(root.querySelector('#g-maint').value, 10),
-    };
-    const bad = [['#g-start', !(v.startWeight > 80 && v.startWeight < 500)], ['#g-target', !(v.targetWeight > 80 && v.targetWeight < 500)],
-      ['#g-sess', !(v.stairSessions >= 0 && v.stairSessions <= 14)], ['#g-min', !(v.stairMinutes > 0 && v.stairMinutes < 180)],
-      ['#g-pro', !(v.protein >= 60 && v.protein <= 400)], ['#g-maint', !(v.maintenance >= 1500 && v.maintenance <= 4500)]].find((x) => x[1]);
-    if (bad) return root.querySelector(bad[0]).classList.add('shake');
-    const startDate = G.mondayOf(root.querySelector('#g-date').value || p.startDate);
-    const deadline = root.querySelector('#g-dead').value || p.deadline;
-    if (deadline <= startDate) return root.querySelector('#g-dead').classList.add('shake');
-    const values = { ...v, pace, startDate, deadline };
-    if (isNew) await P.createPlan(values);
-    else await P.savePlan({ ...plan, ...values, maintUpdatedAt: plan.maintenance === v.maintenance ? plan.maintUpdatedAt : today });
+    const r = form.read();
+    if (r.bad) return r.bad.classList.add('shake');
+    if (isNew) await P.createPlan(r.values);
+    else await P.savePlan({ ...plan, ...r.values, maintUpdatedAt: plan.maintenance === r.values.maintenance ? plan.maintUpdatedAt : today });
     await P.applyPlanTargets(today, false);
     close();
     done();
@@ -4731,6 +5081,8 @@ async function render(el) {
   const goal = await getSetting('goal', 'bulk');
   const lw = await latestWeight();
   const ppl = await getSetting('proteinPerLb', null);
+  const startScreen = await getSetting('startScreen', 'goal');
+  const hasPlan = !!(await getSetting('goalPlan', null));
 
   let planHtml = '';
   const slotsAll = [];
@@ -4795,6 +5147,16 @@ async function render(el) {
       <div class="segs">
         ${[[0, 'Off'], [60, '60s'], [90, '90s'], [120, '2 min'], [180, '3 min']].map(([v, l]) => seg('rest', v, l, rest)).join('')}
       </div>
+    </div>
+
+    <div class="card">
+      <h3>Goal plan</h3>
+      <div class="small muted" style="line-height:1.45">The Goal tab holds your week by week plan for a cut, a lean bulk or holding your weight. Open on:</div>
+      <div class="segs" style="margin-top:8px">
+        <button class="seg ${startScreen === 'goal' ? 'on' : ''}" data-act="startscreen" data-val="goal">Goal tab</button>
+        <button class="seg ${startScreen === 'today' ? 'on' : ''}" data-act="startscreen" data-val="today">Today</button>
+      </div>
+      <a class="btn secondary" href="#/goal" style="display:block;text-align:center;text-decoration:none">${hasPlan ? 'Open my goal plan' : 'Create a goal plan'}</a>
     </div>
 
     <div class="card">
@@ -4863,6 +5225,7 @@ async function render(el) {
     const again = () => render(el);
     if (act === 'goal') { await setSetting('goal', btn.dataset.val); return again(); }
     if (act === 'recalc') return recalcSheet(again);
+    if (act === 'startscreen') { await setSetting('startScreen', btn.dataset.val); return again(); }
     if (act === 'rule') { await setSetting('moveUpRule', btn.dataset.val); return again(); }
     if (act === 'rest') { await setSetting('restTimerSeconds', Number(btn.dataset.val)); return again(); }
     if (act === 'edit') {
@@ -5106,7 +5469,8 @@ const ROUTES = { goal, today, workout, food, weight, progress, settings, setup }
 const app = document.getElementById('app');
 
 async function route() {
-  let [name, arg] = (location.hash.replace('#/', '') || 'goal').split('?')[0].split('/');
+  const home = await getSetting('startScreen', 'goal');
+  let [name, arg] = (location.hash.replace('#/', '') || home).split('?')[0].split('/');
   if (await getSetting('needsSetup', false)) name = 'setup';
   document.body.classList.toggle('setup', name === 'setup');
   const screen = ROUTES[name] || goal;
