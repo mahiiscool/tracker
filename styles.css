@@ -301,3 +301,7 @@ details.more > summary { color: var(--accent-2); }
   #printview .pv-wrap { height: auto !important; overflow: visible; }
   #printview .pv-scale { transform: none !important; width: auto !important; }
 }
+
+/* Next week block inside the Goal tab week card */
+.nextwk { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border, #24345A); }
+.nextwk h3 { margin: 0; }

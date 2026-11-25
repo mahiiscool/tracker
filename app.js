@@ -920,6 +920,7 @@ async function saveTarget(today, row) {
 }
 
 async function maybeAutoAdjust(today = dateStr()) {
+  if (await getSetting('goalPlan', null)) return null; // a goal plan sets calories and protein while it runs
   const autoProtein = await getSetting('autoProtein', SETTINGS.autoProtein);
   const autoKcal = await getSetting('autoKcal', SETTINGS.autoKcal);
   if (!autoProtein && !autoKcal) return null;
@@ -1072,7 +1073,21 @@ async function takeOver(type) {
 async function ensureGoalPlan() {
   const existing = await getPlan();
   if (existing) {
-    if (!existing.goalType) await savePlan({ ...existing, goalType: 'cut', name: existing.name || 'Lean for summer', cardioLabel: existing.cardioLabel || 'Stair master' });
+    let p = existing;
+    if (!p.goalType) p = { ...p, goalType: 'cut', name: p.name || 'Lean for summer', cardioLabel: p.cardioLabel || 'Stair master' };
+    // One time: numbers typed by hand in Settings after the plan started become your own numbers,
+    // so the plan stops writing over them.
+    if (!p.customChecked) {
+      p = { ...p, customChecked: true };
+      const manual = (await getAll('nutritionTargets'))
+        .filter((r) => r.reason === 'Manual change' && r.effectiveDate >= p.startDate)
+        .sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate) || a.id - b.id).pop();
+      const wk = manual ? G.weekFor(G.buildSchedule(p), manual.effectiveDate) : null;
+      if (manual && wk && (manual.kcal !== wk.kcal || manual.protein !== wk.protein)) {
+        p.custom = { kcal: manual.kcal, protein: manual.protein, since: manual.effectiveDate };
+      }
+    }
+    if (p !== existing) await savePlan(p);
     return;
   }
   if (await getSetting('goalPlanOff', false)) return;
@@ -1104,6 +1119,21 @@ async function createPlan(values) {
   await setSetting('goalPlanOff', false);
   await takeOver(plan.goalType);
   return plan;
+}
+
+// Your own calories and protein. While set, the plan uses them every week instead of its own numbers,
+// and keeps the weight checkpoints as they are. Cleared with "Use plan numbers" on the Goal tab.
+async function setCustom(kcal, protein, today = dateStr()) {
+  const plan = await getPlan();
+  if (!plan) return;
+  await savePlan({ ...plan, custom: { kcal: Math.round(kcal), protein: Math.round(protein), since: today } });
+}
+async function clearCustom() {
+  const plan = await getPlan();
+  if (!plan) return;
+  const next = { ...plan };
+  delete next.custom;
+  await savePlan(next);
 }
 
 async function removePlan() {
@@ -1182,15 +1212,18 @@ async function applyPlanTargets(today = dateStr(), withMaintenance = true) {
   if (withMaintenance) plan = await maybeUpdateMaintenance(plan, today);
   const wk = G.weekFor(G.buildSchedule(plan), today);
   if (!wk) return null;
+  const want = plan.custom ? { kcal: plan.custom.kcal, protein: plan.custom.protein } : { kcal: wk.kcal, protein: wk.protein };
   const t = await targetFor(today);
-  if (t.kcal === wk.kcal && t.protein === wk.protein) return wk;
-  const rows = await getAll('nutritionTargets');
-  const same = rows.find((r) => r.effectiveDate === today && String(r.reason || '').startsWith('Goal plan'));
-  const fat = plan.fatPct ? Math.round((wk.kcal * plan.fatPct) / 9) : (t.fat || 70);
+  if (t.kcal === want.kcal && t.protein === want.protein) return wk;
+  // Correct today's plan row in place only when it is the newest row, otherwise a later hand typed row would still win.
+  const rows = (await getAll('nutritionTargets')).sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate) || a.id - b.id);
+  const lastRow = rows[rows.length - 1];
+  const same = lastRow && lastRow.effectiveDate === today && String(lastRow.reason || '').startsWith('Goal plan') ? lastRow : null;
+  const fat = plan.fatPct ? Math.round((want.kcal * plan.fatPct) / 9) : (t.fat || 70);
   await put('nutritionTargets', {
     ...(same ? { id: same.id } : {}),
-    effectiveDate: today, kcal: wk.kcal, protein: wk.protein, fat, carbs: carbsFor(wk.kcal, wk.protein, fat),
-    reason: `Goal plan week ${wk.n}`,
+    effectiveDate: today, kcal: want.kcal, protein: want.protein, fat, carbs: carbsFor(want.kcal, want.protein, fat),
+    reason: `Goal plan week ${wk.n}${plan.custom ? ', your own numbers' : ''}`,
   });
   return wk;
 }
@@ -1231,7 +1264,7 @@ async function weekStats(plan, wk, today) {
 }
 
 return {
-  getPlan, savePlan, getHistory, ensureGoalPlan, createPlan, removePlan, archivePlan, liftInfo,
+  getPlan, savePlan, getHistory, ensureGoalPlan, createPlan, removePlan, archivePlan, liftInfo, setCustom, clearCustom,
   stairLogs, logStair, stairByDate, applyPlanTargets, weekStats,
 };
 })();
@@ -2181,6 +2214,67 @@ function planWhy(plan, wk, sched) {
   return `Maintenance is about ${plan.maintenance} kcal. Gaining ${n1(wk.rate)} lb a week needs a surplus of about ${amount} kcal a day.${perDay ? ` Your ${cardio.toLowerCase()} sessions burn about ${perDay} kcal a day, so you eat ${wk.kcal} kcal.` : ` So you eat ${wk.kcal} kcal.`}`;
 }
 
+// When you set your own calories: what they mean for your weekly pace.
+//   change per day = your kcal - maintenance - cardio kcal per day
+//   lb per week = change per day x 7 / 3500
+function customWhy(plan, wk, sched, cur) {
+  const c = plan.custom;
+  const cardio = (plan.cardioLabel || 'Cardio').toLowerCase();
+  const perDay = Math.round(sched.stairPerDay);
+  const net = Math.round(c.kcal - plan.maintenance - sched.stairPerDay);
+  const lbWk = (net * 7) / G.KCAL_PER_LB;
+  const base = `You set ${c.kcal} kcal and ${c.protein} g protein yourself. Maintenance is about ${plan.maintenance} kcal${perDay ? ` and your ${cardio} burns about ${perDay} kcal a day` : ''}`;
+  let pace;
+  if (Math.abs(net) < 50) pace = ', so that is about maintenance.';
+  else pace = `, so that is a ${net < 0 ? 'deficit' : 'surplus'} of about ${Math.abs(net)} kcal a day, around ${n1(Math.abs(lbWk))} lb a week ${net < 0 ? 'down' : 'up'}.`;
+  const plans = wk.phase === 'hold' ? ` The plan would have you at ${wk.kcal} kcal.` : ` The plan suggests ${wk.kcal} kcal for ${n1(wk.rate)} lb a week.`;
+  const fast = net < 0 && cur && Math.abs(lbWk) > cur * 0.01 ? ' Losing more than 1% of your body weight a week makes it harder to keep muscle, so watch your lifts.' : '';
+  return base + pace + plans + fast;
+}
+
+function nextWeekHtml(plan, sched, wk) {
+  const nx = sched.weeks[wk.n];
+  if (!nx) return `<div class="nextwk"><h3>Next week</h3><div class="small muted">This is the last week of the plan.</div></div>`;
+  const diff = nx.checkpoint - wk.checkpoint;
+  const move = Math.abs(diff) < 0.05 ? 'Same weight as this week' : `${n1(Math.abs(diff))} lb ${diff < 0 ? 'below' : 'above'} this week's goal`;
+  const kcal = plan.custom ? plan.custom.kcal : nx.kcal;
+  const kcalNote = plan.custom ? 'stay at your own number' : nx.kcal === wk.kcal ? 'same as this week' : `go ${nx.kcal > wk.kcal ? 'up' : 'down'} from ${wk.kcal}`;
+  return `
+    <div class="nextwk">
+      <h3>Next week, ${wkRange(nx)}</h3>
+      <div class="stats" style="margin-top:8px">
+        <div><b>${n1(nx.checkpoint)}</b><span>lb by Sunday</span></div>
+        <div><b>${kcal}</b><span>kcal a day</span></div>
+      </div>
+      <div class="small muted" style="margin-top:8px;line-height:1.45">${move}. Calories ${kcalNote}. Goal weights are 7 day averages.</div>
+    </div>`;
+}
+
+function myNumbersSheet(plan, tgt, done) {
+  const c = plan.custom || { kcal: tgt.kcal, protein: tgt.protein };
+  const { root, close } = openSheet(`
+    <h2>My calories and protein</h2>
+    <div class="muted small" style="line-height:1.45">These replace the plan's numbers every week until you tap Use plan numbers. Weight goals stay the same.</div>
+    <div class="grid2">
+      <label class="field">Calories<input id="my-kcal" inputmode="numeric" value="${c.kcal}"></label>
+      <label class="field">Protein g<input id="my-pro" inputmode="numeric" value="${c.protein}"></label>
+    </div>
+    <button class="btn" data-act="save">Save</button>
+    <button class="btn secondary" data-act="cancel">Cancel</button>`);
+  root.addEventListener('click', async (e) => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'cancel') return close();
+    if (act !== 'save') return;
+    const kcal = parseInt(root.querySelector('#my-kcal').value, 10);
+    const protein = parseInt(root.querySelector('#my-pro').value, 10);
+    if (!(kcal >= 800 && kcal <= 6000) || !(protein > 0 && protein < 500)) return;
+    await P.setCustom(kcal, protein);
+    await P.applyPlanTargets(dateStr(), false);
+    close();
+    done();
+  });
+}
+
 async function render(el) {
   const today = dateStr();
   const plan = await P.getPlan();
@@ -2248,6 +2342,7 @@ async function render(el) {
   const left = Math.round(weekKcal - food.kcal);
   const cardio = plan2.cardioLabel || 'Cardio';
 
+  const custom = plan2.custom || null;
   const lastMaint = (plan2.maintHistory || []).slice(-1)[0];
   const maintNote = lastMaint
     ? `Maintenance re estimated on ${fmtDate(lastMaint.date)} from your last two weeks: ${lastMaint.from} to ${lastMaint.to} kcal.`
@@ -2262,11 +2357,12 @@ async function render(el) {
       <h2>${wkRange(wk)}</h2>
       <div class="small muted">${PHASE_LABEL[wk.phase]}</div>
       <div class="stats" style="margin-top:14px">
-        <div><b>${wk.kcal}</b><span>kcal a day</span></div>
-        <div><b>${wk.protein}</b><span>g protein</span></div>
+        <div><b>${custom ? custom.kcal : wk.kcal}</b><span>kcal a day</span></div>
+        <div><b>${custom ? custom.protein : wk.protein}</b><span>g protein</span></div>
         <div><b>${n1(wk.checkpoint)}</b><span>lb by Sunday</span></div>
       </div>
-      <div class="small muted" style="margin-top:12px;line-height:1.45">${planWhy(plan2, wk, sched)}</div>
+      <div class="small muted" style="margin-top:12px;line-height:1.45">${custom ? customWhy(plan2, wk, sched, cur) : planWhy(plan2, wk, sched)}</div>
+      ${finished ? '' : nextWeekHtml(plan2, sched, wk)}
       ${s ? `
       <div style="margin-top:12px">
         ${scoreRow('Weigh ins', s.weighIns, 7, s.daysSoFar < 7 ? 'Every morning, same conditions.' : '')}
@@ -2372,7 +2468,11 @@ async function render(el) {
 
     <div class="card">
       <h3>Calories and the plan</h3>
-      <div class="small muted" style="line-height:1.45">${esc(maintNote)} Calories on the Food tab follow this plan, so change them here, not in Settings.</div>
+      <div class="small muted" style="line-height:1.45">${custom
+        ? `You are using your own numbers, ${custom.kcal} kcal and ${custom.protein} g protein, since ${fmtDate(custom.since)}. The plan keeps its weight goals and stops changing your calories until you switch back.`
+        : `${esc(maintNote)} Calories on the Food tab follow this plan. To eat a different amount, set your own numbers here and they will stick.`}</div>
+      <button class="btn secondary" data-act="mynums">${custom ? 'Change my numbers' : 'Set my own calories and protein'}</button>
+      ${custom ? '<button class="btn secondary" data-act="useplan">Use plan numbers</button>' : ''}
       <button class="btn secondary" data-act="print">Print calendar</button>
       <button class="btn secondary" data-act="edit">Edit goal and pace</button>
     </div>
@@ -2387,6 +2487,8 @@ async function render(el) {
     if (act === 'edit') return goalSheet(plan2, () => render(el));
     if (act === 'newgoal') return goalSheet(null, () => render(el), { fresh: plan2 });
     if (act === 'print') return openPrintView(plan2, lift);
+    if (act === 'mynums') return myNumbersSheet(plan2, tgt, () => render(el));
+    if (act === 'useplan') { await P.clearCustom(); await P.applyPlanTargets(today, false); return render(el); }
   };
 }
 
@@ -4393,7 +4495,7 @@ async function render(el, arg) {
   const date = viewDate;
   await maybeAutoAdjust(today);
   const autoProtein = await getSetting('autoProtein', true);
-  const lw = autoProtein ? await latestWeight(date) : null;
+  const lw = autoProtein && !(await getSetting('goalPlan', null)) ? await latestWeight(date) : null;
   const entries = (await getAllByIndex('foodEntries', 'date', date)).sort((a, b) => (a.time || '').localeCompare(b.time || '') || a.id - b.id);
   const presets = (await getAll('foodPresets')).sort((a, b) => a.sortOrder - b.sortOrder);
   const target = await targetFor(date);
@@ -5174,11 +5276,15 @@ async function render(el) {
       <div class="row"><div>Protein</div><div class="scheme">${target.protein} g</div></div>
       <div class="row"><div class="muted">Carbs, soft guide</div><div class="muted">${target.carbs} g</div></div>
       <div class="row"><div class="muted">Fat, soft guide</div><div class="muted">${target.fat} g</div></div>
+      ${hasPlan ? '<div class="small muted" style="line-height:1.45;margin-top:6px">Your goal plan sets these each week. A change here is kept as your own numbers until you tap Use plan numbers on the Goal tab.</div>' : ''}
       <button class="btn secondary" data-act="targets">Change targets</button>
       <label class="check-line" style="margin-top:8px"><input type="checkbox" data-act="water" ${waterOn ? 'checked' : ''}> Show a water counter on the Food tab</label>
     </div>
 
-    <div class="card">
+    ${hasPlan ? `<div class="card">
+      <h3>Targets follow your weight</h3>
+      <div class="small muted" style="line-height:1.45">Paused while your goal plan runs, so your calories and protein stay exactly what the Goal tab shows.</div>
+    </div>` : `<div class="card">
       <h3>Targets follow your weight</h3>
       <label class="check-line"><input type="checkbox" data-act="autoprotein" ${autoProtein ? 'checked' : ''}> Protein follows my body weight</label>
       <label class="check-line"><input type="checkbox" data-act="autokcal" ${autoKcal ? 'checked' : ''}> Calories follow my body weight</label>
@@ -5186,7 +5292,7 @@ async function render(el) {
         ${ppl && lw ? `Your ratio is ${ppl.toFixed(2)} g of protein per lb, so ${lw.lb.toFixed(1)} lb means ${Math.round(ppl * lw.lb)} g. ` : 'Starts with your first weigh in. '}
         Protein updates every morning from that day's weigh in and shows on Today, Food and Progress. Changing your protein target by hand sets a new ratio. Calories are off by default because your check in already changes them from your weight and waist trend, and the two would fight each other. When on, calories use your 7 day average, at most once a week, with a notice and an Undo.
       </div>
-    </div>
+    </div>`}
 
     <div class="card">
       <h3>Mini workout</h3>
@@ -5299,6 +5405,8 @@ function editTargets(t, done) {
     const g = (id) => num(root.querySelector(id).value);
     if (!(g('#t-kcal') > 0) || !(g('#t-pro') > 0)) return;
     await put('nutritionTargets', { effectiveDate: dateStr(), kcal: g('#t-kcal'), protein: g('#t-pro'), carbs: g('#t-carb') || 0, fat: g('#t-fat') || 0, reason: 'Manual change' });
+    const plan = await getSetting('goalPlan', null);
+    if (plan) await setSetting('goalPlan', { ...plan, custom: { kcal: Math.round(g('#t-kcal')), protein: Math.round(g('#t-pro')), since: dateStr() } });
     await rebaseline();
     close();
     done();
