@@ -2,6 +2,15 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v30",
+      "date": "2026-11-27",
+      "title": "Font selector",
+      "items": [
+        { "type": "new", "text": "Settings has a Font card. Pick Default, Clean, Rounded, Serif or Mono. Each button shows its own font, and the whole app changes right away." },
+        { "type": "new", "text": "Your font choice is kept and used from the moment the app opens. All fonts are already on your phone, so they work with no signal." }
+      ]
+    },
+    {
       "version": "v29",
       "date": "2026-11-27",
       "title": "Backups work on Android",

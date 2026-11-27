@@ -594,7 +594,24 @@ function fmtLong(s) {
   return parseDate(s).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 }
 
-return { esc, fmtW, fmtDate, addDays, openSheet, CHECK, dayNum, diffDays, mean, r1, nowTime, fmtLong };
+// Font choices. Every one is a font already on the phone, so it works offline and loads instantly.
+// The first name in each list that the phone has is the one used.
+const FONTS = [
+  { id: 'system', label: 'Default', stack: '-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, Roboto, sans-serif' },
+  { id: 'clean', label: 'Clean', stack: '"Helvetica Neue", Helvetica, Roboto, Arial, sans-serif' },
+  { id: 'round', label: 'Rounded', stack: 'ui-rounded, "SF Pro Rounded", "Arial Rounded MT Bold", "Varela Round", Nunito, system-ui, sans-serif' },
+  { id: 'serif', label: 'Serif', stack: '"New York", ui-serif, Georgia, "Noto Serif", "Times New Roman", serif' },
+  { id: 'mono', label: 'Mono', stack: 'ui-monospace, "SF Mono", Menlo, "Roboto Mono", "Droid Sans Mono", "Courier New", monospace' },
+];
+function applyFont(id) {
+  const f = FONTS.find((x) => x.id === id) || FONTS[0];
+  document.documentElement.style.setProperty('--font', f.stack);
+  try { localStorage.setItem('font', f.id); } catch { /* the saved setting still works */ }
+}
+// Used before the database is open, so the right font shows from the first frame.
+try { const saved = localStorage.getItem('font'); if (saved) applyFont(saved); } catch { /* ignore */ }
+
+return { esc, fmtW, fmtDate, addDays, openSheet, CHECK, dayNum, diffDays, mean, r1, nowTime, fmtLong, FONTS, applyFont };
 })();
 
 /* ===== js/targets.js ===== */
@@ -5258,7 +5275,7 @@ const { GOALS, ACTIVITY, suggestTargets } = __m['js/goals.js'];
 const { dailyWeights } = __m['js/stats.js'];
 const { friendSetupSheet } = __m['js/screens/setup.js'];
 const { steadyWeight, latestWeight } = __m['js/autotargets.js'];
-const { esc, fmtW, openSheet } = __m['js/ui.js'];
+const { esc, fmtW, openSheet, FONTS, applyFont } = __m['js/ui.js'];
 const { openMiniPicker, miniSlots } = __m['js/skip.js'];
 const { openAddExercise, openEditSlot } = __m['js/plan.js'];
 const { targetFor } = __m['js/stats.js'];
@@ -5287,6 +5304,7 @@ async function render(el) {
   const rest = await getSetting('restTimerSeconds', 90);
   const waterOn = await getSetting('waterOn', false);
   const lastExport = await getSetting('lastExport', null);
+  const fontId = await getSetting('font', 'system');
   const target = await targetFor(dateStr());
   const dayList = await getDays();
   const autoProtein = await getSetting('autoProtein', true);
@@ -5364,6 +5382,14 @@ async function render(el) {
       <h3>Rest timer</h3>
       <div class="segs">
         ${[[0, 'Off'], [60, '60s'], [90, '90s'], [120, '2 min'], [180, '3 min']].map(([v, l]) => seg('rest', v, l, rest)).join('')}
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Font</h3>
+      <div class="small muted" style="line-height:1.45">Pick the look of the text. Each name shows its own font.</div>
+      <div class="segs" style="margin-top:8px">
+        ${FONTS.map((f) => `<button class="seg ${f.id === fontId ? 'on' : ''}" data-act="font" data-val="${f.id}" style="font-family:${f.stack.replace(/"/g, "'")}">${f.label}</button>`).join('')}
       </div>
     </div>
 
@@ -5447,6 +5473,7 @@ async function render(el) {
     const again = () => render(el);
     if (act === 'goal') { await setSetting('goal', btn.dataset.val); return again(); }
     if (act === 'recalc') return recalcSheet(again);
+    if (act === 'font') { applyFont(btn.dataset.val); await setSetting('font', btn.dataset.val); return again(); }
     if (act === 'startscreen') { await setSetting('startScreen', btn.dataset.val); return again(); }
     if (act === 'rule') { await setSetting('moveUpRule', btn.dataset.val); return again(); }
     if (act === 'rest') { await setSetting('restTimerSeconds', Number(btn.dataset.val)); return again(); }
@@ -5777,7 +5804,7 @@ return { render, bannerHtml, markSeen, load };
 __m['js/app.js'] = (function () {
 // Router, tab bar and boot.
 const { openDB, getSetting, dateStr } = __m['js/db.js'];
-const { esc } = __m['js/ui.js'];
+const { esc, applyFont } = __m['js/ui.js'];
 const { seedIfEmpty, migratePlan } = __m['js/seed.js'];
 const { ensureWeekTargets } = __m['js/targets.js'];
 const today = __m['js/screens/today.js'];
@@ -5852,6 +5879,7 @@ document.addEventListener('visibilitychange', () => {
 async function boot() {
   try {
     await openDB();
+    applyFont(await getSetting('font', 'system'));
     await seedIfEmpty();
     await migratePlan();
     await ensureWeekTargets();
