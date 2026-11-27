@@ -542,12 +542,36 @@ function addDays(s, n) {
 }
 
 // Bottom sheet. Returns { root, close }.
+// On Android the back button closes the top sheet, like a native app, instead of leaving the screen.
+// Each open sheet adds one history entry. One shared listener handles them in order, and backs we make
+// ourselves (closing with a button) are skipped, so closing one sheet never closes the next one.
+const BACK_CLOSES = /Android/i.test(navigator.userAgent);
+const sheetStack = [];
+let ourBacks = 0;
+if (BACK_CLOSES) {
+  window.addEventListener('popstate', () => {
+    if (ourBacks > 0) { ourBacks--; return; }
+    const top = sheetStack.pop();
+    if (top) top.remove();
+  });
+}
 function openSheet(html) {
   const backdrop = document.createElement('div');
   backdrop.className = 'sheet-backdrop';
   backdrop.innerHTML = `<div class="sheet" role="dialog">${html}</div>`;
   document.body.appendChild(backdrop);
-  const close = () => backdrop.remove();
+  if (BACK_CLOSES) {
+    sheetStack.push(backdrop);
+    history.pushState({ sheet: true }, '', location.href);
+  }
+  const close = () => {
+    backdrop.remove();
+    const i = sheetStack.indexOf(backdrop);
+    if (i < 0) return;
+    sheetStack.splice(i, 1);
+    ourBacks++;
+    history.back();
+  };
   backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
   return { root: backdrop.querySelector('.sheet'), close };
 }
@@ -1474,7 +1498,7 @@ async function openPrintView(plan, lift) {
       <button class="btn" data-pv="print">Print or save as PDF</button>
       <button class="btn secondary" data-pv="close">Close</button>
     </div>
-    <div class="pv-note">Landscape pages. On iPhone, tap Print, then pinch the preview open or use Share and Save to Files.</div>
+    <div class="pv-note">Landscape pages. On iPhone, tap Print, then pinch the preview open or use Share and Save to Files. On Android, tap Print and pick Save as PDF as the printer.</div>
     <div class="pv-wrap"><div class="pv-scale"><div class="pp">${b.pages}</div></div></div>`;
   document.body.appendChild(host);
 
@@ -1505,6 +1529,7 @@ __m['js/backup.js'] = (function () {
 // Export, import and CSV. Everything lives on this phone, so a backup file is the safety net.
 const { PLAN_VERSION } = __m['js/seed.js'];
 const { openDB, getAll, clear, remove, putMany, getSetting, setSetting, dateStr, STORE_NAMES } = __m['js/db.js'];
+const { openSheet, esc } = __m['js/ui.js'];
 
 const blobToDataUrl = (blob) => new Promise((res, rej) => {
   const r = new FileReader();
@@ -1607,23 +1632,106 @@ async function csvOf(store) {
   return [cols.join(','), ...rows.map((r) => cols.map((c) => csvCell(r[c])).join(','))].join('\n');
 }
 
-// Share sheet when the phone supports sharing files (Files app, iCloud Drive), otherwise a download.
-async function shareOrDownload(filename, text, type) {
-  const file = new File([text], filename, { type });
-  if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try {
-      await navigator.share({ files: [file], title: filename });
-      return 'shared';
-    } catch (e) {
-      if (e && e.name === 'AbortError') return 'cancelled';
-    }
-  }
+// Android is told apart because its browser works differently: it will not put .json files in the
+// share sheet, and a share or download that starts too long after the tap gets blocked.
+const IS_ANDROID = /Android/i.test(navigator.userAgent);
+
+// Saves a file through a normal download. The link stays alive for a minute because Android's
+// download manager can still be reading a big file after a few seconds.
+function downloadFile(file) {
   const url = URL.createObjectURL(file);
   const a = document.createElement('a');
-  a.href = url; a.download = filename;
+  a.href = url; a.download = file.name; a.rel = 'noopener';
+  a.style.display = 'none';
   document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 5000);
-  return 'downloaded';
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+// Tries the share sheet. Returns 'shared', 'cancelled' or 'failed'.
+async function tryShare(file) {
+  if (!(navigator.canShare && navigator.share)) return 'failed';
+  let ok = false;
+  try { ok = navigator.canShare({ files: [file] }); } catch { ok = false; }
+  if (!ok) return 'failed';
+  try {
+    await navigator.share({ files: [file], title: file.name });
+    return 'shared';
+  } catch (e) {
+    return e && e.name === 'AbortError' ? 'cancelled' : 'failed';
+  }
+}
+
+// True while the tap that started this is still fresh enough for the browser to allow a share or download.
+const tapStillFresh = () => !navigator.userActivation || navigator.userActivation.isActive;
+
+// Share sheet when the phone supports sharing files (Files app, iCloud Drive), otherwise a download.
+// If the tap went stale while the file was being built, a "ready" sheet asks for one more tap.
+async function shareOrDownload(filename, text, type) {
+  const file = new File([text], filename, { type });
+  if (IS_ANDROID) return androidSaveSheet(file, text);
+  if (tapStillFresh()) {
+    const r = await tryShare(file);
+    if (r !== 'failed') return r;
+    if (tapStillFresh()) { downloadFile(file); return 'downloaded'; }
+  }
+  return readySheet(file);
+}
+
+// One tap sheet used when the first tap went stale. The new tap gives the browser permission again.
+function readySheet(file) {
+  return new Promise((resolve) => {
+    const { root, close } = openSheet(`
+      <h2>File ready</h2>
+      <div class="muted small" style="line-height:1.45">${esc(file.name)} is ready. Tap Save to keep it.</div>
+      <button class="btn" data-act="save">Save</button>
+      <button class="btn secondary" data-act="cancel">Cancel</button>`);
+    root.addEventListener('click', async (e) => {
+      const act = e.target.closest('[data-act]')?.dataset.act;
+      if (act === 'cancel') { close(); return resolve('cancelled'); }
+      if (act !== 'save') return;
+      const r = await tryShare(file);
+      if (r === 'failed') downloadFile(file);
+      close();
+      resolve(r === 'failed' ? 'downloaded' : r);
+    });
+  });
+}
+
+// Android: pick where the file goes. Downloads keeps the real .json name. Share sends the same
+// contents as a .txt file, the only kind Android will hand to Drive, Gmail or other apps.
+// Import reads either one.
+function androidSaveSheet(file, text) {
+  const txt = new File([text], file.name.replace(/\.[a-z]+$/i, '') + '.txt', { type: 'text/plain' });
+  const shareable = navigator.canShare && (() => { try { return navigator.canShare({ files: [file] }); } catch { return false; } })();
+  const shareFile = shareable ? file : txt;
+  const canShareAtAll = navigator.canShare && (() => { try { return navigator.canShare({ files: [shareFile] }); } catch { return false; } })();
+  return new Promise((resolve) => {
+    const { root, close } = openSheet(`
+      <h2>Save ${esc(file.name)}</h2>
+      <div class="muted small" style="line-height:1.45">Downloads keeps it on this phone in your Downloads folder.${canShareAtAll ? ' Share sends it to Google Drive, email or another app so it is safe if the phone is lost.' : ''}</div>
+      <button class="btn" data-act="dl">Save to Downloads</button>
+      ${canShareAtAll ? '<button class="btn secondary" data-act="share">Share to Drive or another app</button>' : ''}
+      <button class="btn secondary" data-act="cancel">Cancel</button>`);
+    root.addEventListener('click', async (e) => {
+      const act = e.target.closest('[data-act]')?.dataset.act;
+      if (act === 'cancel') { close(); return resolve('cancelled'); }
+      if (act === 'dl') {
+        downloadFile(file);
+        close();
+        return resolve('downloaded');
+      }
+      if (act === 'share') {
+        const r = await tryShare(shareFile);
+        if (r === 'cancelled') return; // stay open so a different choice can be made
+        if (r === 'failed') {
+          root.querySelector('.muted').textContent = 'Sharing did not work on this phone. Save to Downloads instead, then upload that file to Drive.';
+          return;
+        }
+        close();
+        resolve('shared');
+      }
+    });
+  });
 }
 
 async function exportJsonFile() {
@@ -1655,7 +1763,7 @@ async function startFriendSetup() {
   await setSetting('goalPlanOff', true); // the goal plan is Mahi's, a friend starts without one
 }
 
-return { exportAll, countsOf, importAll, resetProgress, resetAll, csvOf, shareOrDownload, exportJsonFile, backupDue, startFriendSetup };
+return { exportAll, countsOf, importAll, resetProgress, resetAll, csvOf, shareOrDownload, exportJsonFile, backupDue, startFriendSetup, IS_ANDROID };
 })();
 
 /* ===== js/screens/setup.js ===== */
@@ -4581,6 +4689,7 @@ async function render(el, arg) {
   let firedAt = 0;
   const presetEl = (t) => t.closest('[data-act="preset"]');
   const openEdit = (b) => {
+    if (Date.now() - firedAt < 800) return; // Android sends both the timer and contextmenu for one hold
     firedAt = Date.now();
     editPreset(presets.find((p) => p.id === Number(b.dataset.id)), () => render(el));
   };
@@ -4593,11 +4702,13 @@ async function render(el, arg) {
   };
   el.ontouchend = cancelPress;
   el.ontouchmove = cancelPress;
+  el.ontouchcancel = cancelPress;
   el.oncontextmenu = (e) => {
     const b = presetEl(e.target);
     if (!b) return;
     e.preventDefault();
-    if (Date.now() - firedAt > 800) openEdit(b);
+    cancelPress();
+    openEdit(b);
   };
 
   // Verdict preview while typing in Quick add, before anything is logged.
@@ -5313,7 +5424,7 @@ async function render(el) {
       <div class="small muted">Everything lives on this phone. Last backup: ${lastExport || 'never'}.</div>
       <button class="btn" data-act="export">Export backup file</button>
       <label class="btn secondary" style="text-align:center;line-height:52px">Import backup file
-        <input type="file" id="import" accept="application/json,.json" hidden></label>
+        <input type="file" id="import" hidden></label>
       <button class="btn secondary" data-act="csv">Export a table as CSV</button>
     </div>
 
@@ -5434,7 +5545,9 @@ function csvSheet() {
 
 async function importSheet(file) {
   let data;
-  try { data = JSON.parse(await file.text()); } catch { return alert('That file could not be read.'); }
+  // No file type filter on the picker: Android greys out .json files it does not recognize, and a backup
+  // shared through Drive comes back as .txt. The contents are checked here instead.
+  try { data = JSON.parse(await file.text()); } catch { return alert('That file could not be read. Pick a tracker backup file (.json, or .txt if it was shared from Android).'); }
   if (!data || data.app !== 'tracker') return alert('This is not a tracker backup file.');
   const counts = countsOf(data);
   const { root, close } = openSheet(`
@@ -5712,7 +5825,7 @@ async function route() {
   app.onclick = null;
   app.onchange = null;
   app.oninput = null;
-  app.ontouchstart = app.ontouchend = app.ontouchmove = app.oncontextmenu = null;
+  app.ontouchstart = app.ontouchend = app.ontouchmove = app.ontouchcancel = app.oncontextmenu = null;
   renderedDay = dateStr();
   try { await GP.applyPlanTargets(); } catch (e) { console.warn('plan targets', e); }
   // A sheet left open from the last screen (for example after a failed import) would cover the new one.

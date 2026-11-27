@@ -2,6 +2,20 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v29",
+      "date": "2026-11-27",
+      "title": "Backups work on Android",
+      "items": [
+        { "type": "fix", "text": "Back up now did nothing or failed on Android phones. Tapping it now opens a choice: Save to Downloads, or Share to Drive or another app." },
+        { "type": "fix", "text": "On Android, Share sends the backup as a .txt file, because Android will not share .json files. Import reads it the same as a normal backup." },
+        { "type": "fix", "text": "Import backup file greyed out backup files on some Android phones. The picker now shows every file and checks the contents instead." },
+        { "type": "fix", "text": "If saving took long enough that the phone blocked it, nothing happened. Now a File ready card asks for one more tap to save." },
+        { "type": "fix", "text": "On Android, the back button left the screen while a card was open. It now closes the card first." },
+        { "type": "fix", "text": "On Android, holding a food preset could open its editor twice. It opens once now." },
+        { "type": "change", "text": "The print screen says how to save the calendar as a PDF on Android too." }
+      ]
+    },
+    {
       "version": "v28",
       "date": "2026-11-27",
       "title": "What's new screen",
