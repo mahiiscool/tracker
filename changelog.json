@@ -1,0 +1,234 @@
+{
+  "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
+  "entries": [
+    {
+      "version": "v28",
+      "date": "2026-11-27",
+      "title": "What's new screen",
+      "items": [
+        { "type": "new", "text": "This screen. Every update, new feature and fix is listed here, newest first. Open it from Settings or from the update card." },
+        { "type": "new", "text": "After an update, a card on the Goal and Today tabs says what changed. Tap it to read, or close it." },
+        { "type": "new", "text": "Filter the list by New, Fixes or Changes." }
+      ]
+    },
+    {
+      "version": "v27",
+      "date": "2026-11-25",
+      "title": "Next week's goal, and your own calories stick",
+      "items": [
+        { "type": "new", "text": "The week card on the Goal tab shows next week: the weight to hit by Sunday and the calories for that week." },
+        { "type": "new", "text": "Set my own calories and protein on the Goal tab. The plan keeps its weight goals but uses your numbers every week until you tap Use plan numbers." },
+        { "type": "new", "text": "With your own numbers set, the week card shows the deficit or surplus they make and the pace in lb a week." },
+        { "type": "fix", "text": "Calories went back to the plan's number every time you switched tabs, after changing them in Settings. A change in Settings is now kept as your own numbers." },
+        { "type": "fix", "text": "Protein no longer rescales from each morning's weigh in while a goal plan is running, so it stays the number you set." }
+      ]
+    },
+    {
+      "version": "v26",
+      "date": "2026-11-23",
+      "title": "Goal plan for anyone",
+      "items": [
+        { "type": "new", "text": "The goal plan works for a cut, a lean bulk or holding your weight, with Fast or Steady pace." },
+        { "type": "new", "text": "Anyone set up through I'm not Mahi is asked their goal on the setup screen and gets their own plan." },
+        { "type": "new", "text": "Start a new goal moves the old one to Past goals." },
+        { "type": "new", "text": "Print calendar makes printable pages for whatever plan is active." },
+        { "type": "change", "text": "Settings has an Open on choice, so the app can open on the Goal tab or on Today." }
+      ]
+    },
+    {
+      "version": "v25",
+      "date": "2026-11-22",
+      "title": "Goal tab",
+      "items": [
+        { "type": "new", "text": "New Goal tab, now the home screen, with the 157 to 146 lb plan: calories, protein and a weight to hit each week." },
+        { "type": "new", "text": "Weekly scorecard: weigh ins, lifts, stair master sessions, days on calories, days protein hit and waist measured." },
+        { "type": "new", "text": "Log stair master button, and a chart of your real weight against the plan." },
+        { "type": "new", "text": "Your calorie target follows the plan, and maintenance is re checked every week from your real food and weight logs." },
+        { "type": "new", "text": "Printable 24 week calendar PDF." }
+      ]
+    },
+    {
+      "version": "v24",
+      "date": "2026-11-16",
+      "title": "Food judge",
+      "items": [
+        { "type": "new", "text": "Each food gets a verdict badge based on protein per calorie and your daily targets." },
+        { "type": "new", "text": "Quick add and the edit sheet preview the verdict while you type." },
+        { "type": "new", "text": "Review past foods screen, by food or by day." }
+      ]
+    },
+    {
+      "version": "v23",
+      "date": "2026-11-16",
+      "title": "Refresh targets",
+      "items": [
+        { "type": "new", "text": "Refresh target on each exercise and Refresh all targets on the workout screen rebuild this week's targets from earlier weeks. It asks first if you edited a target by hand." }
+      ]
+    },
+    {
+      "version": "v22",
+      "date": "2026-11-16",
+      "title": "Rep targets in order",
+      "items": [
+        { "type": "fix", "text": "An uneven session like 8, 13, 10 carried forward as 9, 14, 10. Reps are now shared out so targets go from most to least, with the same total." }
+      ]
+    },
+    {
+      "version": "v21",
+      "date": "2026-11-13",
+      "title": "Reset one day",
+      "items": [
+        { "type": "new", "text": "Reset this day on each Workout card. Move it to last week keeps late logged sets as last week's lifts, Erase deletes only this week's entry. Earlier weeks are never touched." }
+      ]
+    },
+    {
+      "version": "v20",
+      "date": "2026-11-13",
+      "title": "Combine days",
+      "items": [
+        { "type": "new", "text": "Log a missed day together with another day. Shared exercises show once with the larger set count, and finishing marks every combined day done." }
+      ]
+    },
+    {
+      "version": "v19",
+      "date": "2026-11-11",
+      "title": "AMRAP targets",
+      "items": [
+        { "type": "fix", "text": "AMRAP target reps are front loaded, so later sets are never harder than earlier ones." }
+      ]
+    },
+    {
+      "version": "v18",
+      "date": "2026-11-05",
+      "title": "Protein follows your weigh in",
+      "items": [
+        { "type": "change", "text": "Protein target updates every morning from that day's weigh in, rounded to the gram, instead of once a week from the 7 day average." },
+        { "type": "new", "text": "Protein today shows under the weigh in, and the Food tab says which weigh in it follows." },
+        { "type": "fix", "text": "Removed a limit that could quietly override your chosen protein per lb." }
+      ]
+    },
+    {
+      "version": "v17",
+      "date": "2026-11-05",
+      "title": "Macros fill themselves in",
+      "items": [
+        { "type": "new", "text": "Typing calories in Nutrition targets sets fat to 27% of calories and carbs to what is left. A line shows what the macros add up to and turns amber when it is off." }
+      ]
+    },
+    {
+      "version": "v16",
+      "date": "2026-11-04",
+      "title": "Bug sweep",
+      "items": [
+        { "type": "fix", "text": "An update could get stuck on the old version of the app. Updates now always load fresh files." },
+        { "type": "fix", "text": "Opening a workout just to look no longer starts it. It gets the date you log the first set." },
+        { "type": "fix", "text": "Importing a bad backup file leaves your data untouched instead of half importing." },
+        { "type": "fix", "text": "Food: cancelling a long press preset edit no longer eats your next tap, and presets with no protein ask for it." },
+        { "type": "fix", "text": "Progress search no longer closes the keyboard after each letter." },
+        { "type": "fix", "text": "Saving your waist twice in a day updates it instead of adding a second entry." },
+        { "type": "fix", "text": "The app redraws when you open it on a new day." }
+      ]
+    },
+    {
+      "version": "v15",
+      "date": "2026-11-04",
+      "title": "AMRAP failure sets",
+      "items": [
+        { "type": "fix", "text": "On an AMRAP set, leaving reps empty with F lit logs a reps lost set." }
+      ]
+    },
+    {
+      "version": "v14",
+      "date": "2026-11-04",
+      "title": "Bodyweight exercises",
+      "items": [
+        { "type": "fix", "text": "No more move up prompt on plain bodyweight exercises, since there is no weight to add." }
+      ]
+    },
+    {
+      "version": "v13",
+      "date": "2026-11-03",
+      "title": "Food day view",
+      "items": [
+        { "type": "fix", "text": "The Food tab jumps to the new day when a new day starts." },
+        { "type": "change", "text": "Copy yesterday asks before copying." }
+      ]
+    },
+    {
+      "version": "v12",
+      "date": "2026-11-02",
+      "title": "Working weight",
+      "items": [
+        { "type": "fix", "text": "When no set reached the rep range, working weight uses the weight you did the most sets with." }
+      ]
+    },
+    {
+      "version": "v11",
+      "date": "2026-11-02",
+      "title": "Reps lost on failure",
+      "items": [
+        { "type": "new", "text": "A failure set can be logged with the reps you lost." }
+      ]
+    },
+    {
+      "version": "v10",
+      "date": "2026-11-02",
+      "title": "Went to failure",
+      "items": [
+        { "type": "new", "text": "Went to failure toggle on each set." }
+      ]
+    },
+    {
+      "version": "v9",
+      "date": "2026-11-02",
+      "title": "Chart labels",
+      "items": [
+        { "type": "fix", "text": "Chart axis labels show decimals when the range is tight, so labels no longer repeat." }
+      ]
+    },
+    {
+      "version": "v8",
+      "date": "2026-11-02",
+      "title": "Skip a day",
+      "items": [
+        { "type": "new", "text": "Skip this day with a reason, with an optional mini workout instead. Skips are logged." }
+      ]
+    },
+    {
+      "version": "v7",
+      "date": "2026-11-02",
+      "title": "Skipped weeks",
+      "items": [
+        { "type": "fix", "text": "After a whole week is skipped, progress picks up from the last session you logged." }
+      ]
+    },
+    {
+      "version": "v6",
+      "date": "2026-11-01",
+      "title": "Goals and check ins",
+      "items": [
+        { "type": "new", "text": "Setup asks your goal, and calories are worked out from it." },
+        { "type": "new", "text": "Check ins adjust calories from your weight and waist trend." }
+      ]
+    },
+    {
+      "version": "v5",
+      "date": "2026-11-01",
+      "title": "Setup for someone else",
+      "items": [
+        { "type": "new", "text": "Reset progress." },
+        { "type": "new", "text": "I'm not Mahi setup, so a friend can use the app with their own numbers." },
+        { "type": "new", "text": "Protein can follow your body weight." },
+        { "type": "fix", "text": "Weight entries stay in sync across days." }
+      ]
+    },
+    {
+      "version": "v4",
+      "date": "2026-11-01",
+      "title": "First version",
+      "items": [
+        { "type": "new", "text": "Workouts with weekly rep targets, morning weigh ins, daily calories and protein, progress charts and backups." }
+      ]
+    }
+  ]
+}

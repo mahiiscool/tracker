@@ -305,3 +305,17 @@ details.more > summary { color: var(--accent-2); }
 /* Next week block inside the Goal tab week card */
 .nextwk { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border, #24345A); }
 .nextwk h3 { margin: 0; }
+
+/* What's new */
+.whatsnew { position: relative; border-color: var(--accent); }
+.whatsnew .linkcard { padding-right: 36px; }
+.wn-close { position: absolute; top: 6px; right: 6px; color: var(--muted); font-size: 24px; background: none; border: 0; }
+.cl-top { display: flex; align-items: center; gap: 10px; }
+.cl-ver { font-weight: 700; color: var(--accent-2); }
+.cl-item { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--border); line-height: 1.45; font-size: 15px; }
+.cl-entry h2 + .cl-item { border-top: 0; }
+.cl-tag { flex: none; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--raised); border: 1px solid var(--border); margin-top: 2px; min-width: 62px; text-align: center; }
+.cl-tag.new { color: var(--ok); }
+.cl-tag.fix { color: var(--warn); }
+.cl-tag.change { color: var(--accent-2); }
+.cl-top .cl-tag { min-width: 0; margin-top: 0; }

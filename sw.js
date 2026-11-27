@@ -1,7 +1,7 @@
 // Service worker: caches every app file so the app opens with no signal.
 // To ship an update, bump VERSION. Old caches are deleted on activate.
 // Bump this number every time you push a change. Phones then show "Update available".
-const VERSION = 'v27';
+const VERSION = 'v28';
 const CACHE = 'tracker-' + VERSION;
 
 const ASSETS = [
@@ -12,6 +12,7 @@ const ASSETS = [
   'app.js',
   'goalplan-core.js',
   'goalplan-print.js',
+  'changelog.json',
   'icon-180.png',
   'icon-192.png',
   'icon-512.png',
@@ -42,6 +43,16 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
+
+  // The changelog is network first, so new entries show right away. The cached copy is for offline.
+  if (new URL(req.url).pathname.endsWith('/changelog.json')) {
+    event.respondWith(
+      fetch(req, { cache: 'no-store' })
+        .then((res) => { const copy = res.clone(); caches.open(CACHE).then((c) => c.put('changelog.json', copy)); return res; })
+        .catch(() => caches.match('changelog.json'))
+    );
+    return;
+  }
 
   event.respondWith(
     caches.match(req, { ignoreSearch: true }).then((hit) => {

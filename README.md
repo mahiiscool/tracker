@@ -15,7 +15,8 @@ Open the app from the new icon from then on. Data in Safari and data in the home
 ## Push an update
 1. Edit or replace the files on GitHub.
 2. Open `sw.js` and raise the VERSION number by one (v3 becomes v4). This step is what tells phones there is something new.
-3. Open the app. A blue "Update available" bar appears. Tap it to reload.
+3. Add an entry at the top of `changelog.json` with the same version number, the date, a short title and what changed (type `new`, `fix` or `change`). It shows on the What's new screen in Settings, and as a card on the Goal and Today tabs.
+4. Open the app. A blue "Update available" bar appears. Tap it to reload.
 
 ## Backups
 Settings, then Export backup file. Save it to Files or iCloud Drive. The app reminds you every 7 days. Importing a backup on a fresh install brings everything back.

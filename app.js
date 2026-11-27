@@ -5233,6 +5233,11 @@ async function render(el) {
     <a class="back" href="#/today">Back</a>
     <div class="header"><h1>Settings</h1></div>
 
+    <a class="card linkcard" href="#/changes" style="display:flex;align-items:center;justify-content:space-between">
+      <div><h3 style="margin:0">What's new</h3><div class="small muted" style="margin-top:4px">Every update and fix, newest first</div></div>
+      <span class="muted" style="font-size:22px">&rsaquo;</span>
+    </a>
+
     <div class="card">
       <h3>When to move up</h3>
       <div class="segs">
@@ -5556,6 +5561,105 @@ async function recalcSheet(done) {
 return { render };
 })();
 
+/* ===== js/changelog.js ===== */
+__m['js/changelog.js'] = (function () {
+// What's new: reads changelog.json (newest first) and remembers the last version you read.
+// The file is fetched fresh each time the app opens, so a new entry shows as soon as it is pushed.
+const { getSetting, setSetting } = __m['js/db.js'];
+const { esc, fmtDate } = __m['js/ui.js'];
+
+let cache = null;
+let loadedAt = 0;
+
+async function load(force = false) {
+  if (cache && !force && Date.now() - loadedAt < 5 * 60 * 1000) return cache;
+  try {
+    const res = await fetch('changelog.json', { cache: 'no-store' });
+    if (res.ok) { cache = (await res.json()).entries || []; loadedAt = Date.now(); }
+  } catch (e) { /* offline: keep what we had */ }
+  return cache || [];
+}
+
+const vnum = (v) => parseInt(String(v || '').replace(/\D/g, ''), 10) || 0;
+
+async function unread() {
+  const entries = await load();
+  const raw = await getSetting('changelogSeen', null);
+  // Never opened the list: only the newest update counts as unread, not the whole history.
+  const seen = raw === null ? vnum(entries[1] && entries[1].version) : vnum(raw);
+  return entries.filter((e) => vnum(e.version) > seen);
+}
+
+async function markSeen() {
+  const entries = await load();
+  if (entries.length) await setSetting('changelogSeen', entries[0].version);
+}
+
+const TAG = { new: 'New', fix: 'Fix', change: 'Changed' };
+
+function counts(items) {
+  const c = { new: 0, fix: 0, change: 0 };
+  for (const i of items) c[i.type] = (c[i.type] || 0) + 1;
+  const parts = [];
+  if (c.new) parts.push(`${c.new} new`);
+  if (c.fix) parts.push(`${c.fix} ${c.fix === 1 ? 'fix' : 'fixes'}`);
+  if (c.change) parts.push(`${c.change} ${c.change === 1 ? 'change' : 'changes'}`);
+  return parts.join(', ');
+}
+
+// Card shown on Goal and Today after an update you have not read yet.
+async function bannerHtml() {
+  const list = await unread();
+  if (!list.length) return '';
+  const items = list.flatMap((e) => e.items || []);
+  const title = list.length === 1 ? esc(list[0].title) : `${list.length} updates`;
+  return `
+    <div class="card whatsnew" id="whatsnew">
+      <a class="linkcard" href="#/changes">
+        <h3>Updated to ${esc(list[0].version)}</h3>
+        <div class="name">${title}</div>
+        <div class="small muted" style="margin-top:4px">${counts(items)}. Tap to read what changed.</div>
+      </a>
+      <button class="icon-btn wn-close" data-wn="close" aria-label="Close">&times;</button>
+    </div>`;
+}
+
+let filter = 'all';
+
+async function render(el) {
+  const entries = await load(true);
+  const raw = await getSetting('changelogSeen', null);
+  const seen = raw === null ? vnum(entries[1] && entries[1].version) : vnum(raw);
+  const show = (i) => filter === 'all' || i.type === filter;
+  const cards = entries.map((e) => {
+    const items = (e.items || []).filter(show);
+    if (!items.length) return '';
+    const fresh = vnum(e.version) > seen;
+    return `
+      <div class="card cl-entry">
+        <div class="cl-top"><span class="cl-ver">${esc(e.version)}</span><span class="small muted">${fmtDate(e.date)}</span>${fresh ? '<span class="cl-tag new">Unread</span>' : ''}</div>
+        <h2 style="margin:6px 0 4px">${esc(e.title)}</h2>
+        ${items.map((i) => `
+          <div class="cl-item"><span class="cl-tag ${esc(i.type)}">${TAG[i.type] || esc(i.type)}</span><span>${esc(i.text)}</span></div>`).join('')}
+      </div>`;
+  }).join('');
+  const seg = (k, label) => `<button class="seg ${filter === k ? 'on' : ''}" data-f="${k}">${label}</button>`;
+  el.innerHTML = `
+    <a class="back" href="#/settings">Settings</a>
+    <div class="header"><h1>What's new</h1></div>
+    <p class="sub">Every update to the app, newest first. New updates show here as soon as they are pushed.</p>
+    <div class="segs" style="margin-bottom:12px">${seg('all', 'All')}${seg('new', 'New')}${seg('fix', 'Fixes')}${seg('change', 'Changes')}</div>
+    ${cards || (entries.length ? '<div class="card muted small">Nothing in this filter.</div>' : '<div class="card muted small">Could not load the list. Connect to the internet once and open this again.</div>')}`;
+  el.onclick = (e) => {
+    const b = e.target.closest('[data-f]');
+    if (b) { filter = b.dataset.f; render(el); }
+  };
+  await markSeen();
+}
+
+return { render, bannerHtml, markSeen, load };
+})();
+
 /* ===== js/app.js ===== */
 __m['js/app.js'] = (function () {
 // Router, tab bar and boot.
@@ -5572,9 +5676,25 @@ const settings = __m['js/screens/settings.js'];
 const setup = __m['js/screens/setup.js'];
 const goal = __m['js/screens/goal.js'];
 const GP = __m['js/goalplan.js'];
+const changes = __m['js/changelog.js'];
 
-const ROUTES = { goal, today, workout, food, weight, progress, settings, setup };
+const ROUTES = { goal, today, workout, food, weight, progress, settings, setup, changes };
 const app = document.getElementById('app');
+
+// The update card goes right under the screen title.
+async function addWhatsNew(name) {
+  const html = await changes.bannerHtml();
+  if (!html || document.getElementById('whatsnew')) return;
+  const head = app.querySelector('.header');
+  const anchor = head && head.nextElementSibling && head.nextElementSibling.classList.contains('sub') ? head.nextElementSibling : head;
+  if (anchor) anchor.insertAdjacentHTML('afterend', html); else app.insertAdjacentHTML('afterbegin', html);
+  const card = document.getElementById('whatsnew');
+  card.querySelector('[data-wn="close"]').addEventListener('click', async (e) => {
+    e.stopPropagation();
+    await changes.markSeen();
+    card.remove();
+  });
+}
 
 async function route() {
   const home = await getSetting('startScreen', 'goal');
@@ -5585,7 +5705,7 @@ async function route() {
   const tab = ROUTES[name] ? name : 'goal';
 
   document.querySelectorAll('#tabbar a').forEach((a) => {
-    a.classList.toggle('active', a.dataset.tab === (tab === 'settings' ? 'today' : tab));
+    a.classList.toggle('active', a.dataset.tab === (tab === 'settings' || tab === 'changes' ? 'today' : tab));
   });
 
   app.classList.toggle('has-bar', name === 'workout' && !!arg);
@@ -5599,6 +5719,7 @@ async function route() {
   document.querySelectorAll('.sheet-backdrop').forEach((s) => s.remove());
   try {
     await screen.render(app, arg);
+    if (name === 'goal' || name === 'today') await addWhatsNew(name);
   } catch (err) {
     app.innerHTML = `<div class="card"><h2>Something went wrong</h2><div class="muted small">${esc(String(err))}</div></div>`;
     console.error(err);
