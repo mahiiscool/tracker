@@ -2,6 +2,18 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v31",
+      "date": "2026-11-29",
+      "title": "Neck, body fat and notifications",
+      "items": [
+        { "type": "new", "text": "The Weight tab now has Waist and neck. Log both on Sunday and the app works out your body fat with the US Navy tape method." },
+        { "type": "new", "text": "Add your height once (Weight tab, or Settings then Body fat) and body fat shows up with its own chart on Weight and on Progress, Body." },
+        { "type": "new", "text": "On Sunday, Today shows a reminder at the very top until your waist and neck are logged. Tap it to jump straight to the inputs." },
+        { "type": "new", "text": "Settings has a Notifications card. Turn it on and the app icon shows a red number for what is still due today. There is a test button too." },
+        { "type": "new", "text": "Quick setup for a new person now asks for height and offers notifications." }
+      ]
+    },
+    {
       "version": "v30",
       "date": "2026-11-27",
       "title": "Font selector",

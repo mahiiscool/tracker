@@ -614,6 +614,170 @@ try { const saved = localStorage.getItem('font'); if (saved) applyFont(saved); }
 return { esc, fmtW, fmtDate, addDays, openSheet, CHECK, dayNum, diffDays, mean, r1, nowTime, fmtLong, FONTS, applyFont };
 })();
 
+/* ===== js/body.js ===== */
+__m['js/body.js'] = (function () {
+// Body fat from the US Navy tape method. Measurements in inches, result in percent.
+// Neck and hip are saved on the same row as the waist (waist store), so backups, imports,
+// CSV and resets already cover them with no database change.
+const { getSetting, setSetting, getAll, weekStart, parseDate } = __m['js/db.js'];
+const { openSheet } = __m['js/ui.js'];
+
+async function bodyProfile() {
+  return { heightIn: await getSetting('heightIn', null), sex: await getSetting('bodySex', 'm') };
+}
+
+// Men:   86.010 log10(waist - neck) - 70.041 log10(height) + 36.76
+// Women: 163.205 log10(waist + hip - neck) - 97.684 log10(height) - 78.387
+function navyBodyFat({ waist, neck, hip, heightIn, sex }) {
+  if (!(waist > 0) || !(neck > 0) || !(heightIn > 0)) return null;
+  let bf;
+  if (sex === 'f') {
+    if (!(hip > 0) || waist + hip - neck <= 0) return null;
+    bf = 163.205 * Math.log10(waist + hip - neck) - 97.684 * Math.log10(heightIn) - 78.387;
+  } else {
+    if (waist - neck <= 0) return null;
+    bf = 86.010 * Math.log10(waist - neck) - 70.041 * Math.log10(heightIn) + 36.76;
+  }
+  // Outside this range the tape numbers are almost surely a typo, so show nothing instead of a wrong number.
+  if (!Number.isFinite(bf) || bf < 2 || bf > 65) return null;
+  return Math.round(bf * 10) / 10;
+}
+
+function bodyFatOf(row, prof) {
+  return navyBodyFat({ waist: row.inches, neck: row.neck, hip: row.hip, heightIn: prof.heightIn, sex: prof.sex });
+}
+
+function fmtHeight(h) {
+  const ft = Math.floor(h / 12);
+  const inch = Math.round((h - ft * 12) * 10) / 10;
+  return `${ft} ft ${inch} in`;
+}
+
+// Was the waist and the neck logged this week (Monday to Sunday)?
+async function measuredThisWeek(ws) {
+  const rows = (await getAll('waist')).filter((w) => weekStart(parseDate(w.date)) === ws);
+  return { waist: rows.some((r) => r.inches > 0), neck: rows.some((r) => r.neck > 0) };
+}
+
+// Height and formula sheet. Used by the Weight tab and Settings.
+async function openBodySheet(done) {
+  const prof = await bodyProfile();
+  const ft = prof.heightIn ? Math.floor(prof.heightIn / 12) : '';
+  const inch = prof.heightIn ? Math.round((prof.heightIn - ft * 12) * 10) / 10 : '';
+  let sex = prof.sex;
+  const { root, close } = openSheet(`
+    <h2>Height for body fat</h2>
+    <div class="muted small" style="line-height:1.45">Body fat uses your height, waist and neck (the US Navy tape method). You only enter height once.</div>
+    <div class="grid2">
+      <label class="field">Feet<input id="b-ft" inputmode="numeric" value="${ft}" placeholder="5"></label>
+      <label class="field">Inches<input id="b-in" inputmode="decimal" value="${inch}" placeholder="9"></label>
+    </div>
+    <div class="field">Formula</div>
+    <div class="segs" style="margin-top:6px">
+      <button class="seg ${sex === 'm' ? 'on' : ''}" data-sex="m">Male</button>
+      <button class="seg ${sex === 'f' ? 'on' : ''}" data-sex="f">Female</button>
+    </div>
+    <div class="small muted" style="margin-top:6px">The female formula also uses your hips.</div>
+    <button class="btn" data-act="save">Save</button>
+    <button class="btn secondary" data-act="cancel">Cancel</button>`);
+  root.addEventListener('click', async (e) => {
+    const s = e.target.closest('[data-sex]');
+    if (s) {
+      sex = s.dataset.sex;
+      root.querySelectorAll('[data-sex]').forEach((b) => b.classList.toggle('on', b === s));
+      return;
+    }
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'cancel') return close();
+    if (act !== 'save') return;
+    const h = heightFrom(root.querySelector('#b-ft').value, root.querySelector('#b-in').value);
+    if (h === null) {
+      root.querySelector('#b-ft').classList.add('shake');
+      root.querySelector('#b-in').classList.add('shake');
+      return;
+    }
+    await setSetting('heightIn', h);
+    await setSetting('bodySex', sex);
+    close();
+    if (done) done();
+  });
+}
+
+// Feet plus inches to total inches. Inches can be blank (6 ft) or have a decimal (5 ft 9.5 in).
+function heightFrom(ftText, inText) {
+  const ft = parseInt(String(ftText).trim(), 10);
+  const inStr = String(inText).trim().replace(',', '.');
+  const inch = inStr === '' ? 0 : parseFloat(inStr);
+  if (!Number.isFinite(ft) || !Number.isFinite(inch) || inch < 0 || inch >= 12) return null;
+  const h = ft * 12 + inch;
+  return h >= 48 && h <= 96 ? Math.round(h * 10) / 10 : null;
+}
+
+return { bodyProfile, navyBodyFat, bodyFatOf, fmtHeight, measuredThisWeek, openBodySheet, heightFrom };
+})();
+
+/* ===== js/notify.js ===== */
+__m['js/notify.js'] = (function () {
+// Notifications for the Home Screen app.
+// What works with no server: asking permission, a red number on the app icon for what is still
+// due today (weigh in, Sunday waist and neck), and showing notifications. Timed reminders
+// come from an iPhone Shortcuts automation, because a web app cannot wake itself up on a timer.
+const { getAll, getSetting, setSetting, dateStr, weekStart, parseDate } = __m['js/db.js'];
+const { measuredThisWeek } = __m['js/body.js'];
+
+function supported() { return 'Notification' in window && 'serviceWorker' in navigator; }
+function permission() { return supported() ? Notification.permission : 'unsupported'; }
+
+async function dueItems(today = dateStr()) {
+  const items = [];
+  const weights = await getAll('weights');
+  if (!weights.some((w) => w.date === today)) items.push('Morning weigh in');
+  if (parseDate(today).getDay() === 0) {
+    const m = await measuredThisWeek(weekStart(parseDate(today)));
+    if (!m.waist || !m.neck) items.push('Sunday waist and neck');
+  }
+  return items;
+}
+
+// Red number on the Home Screen icon. iOS only shows it once notifications are allowed.
+async function refreshBadge() {
+  if (!('setAppBadge' in navigator)) return;
+  try {
+    const on = (await getSetting('notifyOn', false)) && permission() === 'granted';
+    const n = on ? (await dueItems()).length : 0;
+    if (n) await navigator.setAppBadge(n); else await navigator.clearAppBadge();
+  } catch (e) { console.warn('badge', e); }
+}
+
+// Must run straight from a tap, or iOS will not show the permission prompt.
+async function enable() {
+  if (!supported()) return 'unsupported';
+  const p = await Notification.requestPermission();
+  await setSetting('notifyOn', p === 'granted');
+  await refreshBadge();
+  return p;
+}
+
+async function disable() {
+  await setSetting('notifyOn', false);
+  if ('clearAppBadge' in navigator) { try { await navigator.clearAppBadge(); } catch (e) { /* ignore */ } }
+}
+
+async function sendTest() {
+  const reg = await navigator.serviceWorker.ready;
+  const items = await dueItems();
+  await reg.showNotification('Tracker', {
+    body: items.length ? `Still to do today: ${items.join(', ')}.` : 'Notifications are on. Nothing left to log today.',
+    icon: 'icon-192.png',
+    badge: 'icon-192.png',
+    tag: 'tracker-test',
+    data: { url: './#/today' },
+  });
+}
+
+return { supported, permission, dueItems, refreshBadge, enable, disable, sendTest };
+})();
+
 /* ===== js/targets.js ===== */
 __m['js/targets.js'] = (function () {
 // Data access for workouts: history, weekly target snapshots and the baseline week.
@@ -1792,6 +1956,8 @@ const { openSheet, esc } = __m['js/ui.js'];
 const { startFriendSetup } = __m['js/backup.js'];
 const F = __m['js/goalform.js'];
 const P = __m['js/goalplan.js'];
+const { heightFrom } = __m['js/body.js'];
+const NT = __m['js/notify.js'];
 
 const WEEK = [
   ['mon', 'Monday'], ['tue', 'Tuesday'], ['wed', 'Wednesday'], ['thu', 'Thursday'],
@@ -1868,6 +2034,25 @@ async function render(el) {
       <div class="small muted" id="estnote" style="margin-top:8px;line-height:1.45">Pick a goal and enter your weight and these fill in as an estimate. You can type your own numbers instead.</div>
     </div>
 
+    <div class="card">
+      <h3>Body fat</h3>
+      <div class="small muted" style="line-height:1.45">Optional. Your height lets the app turn your weekly waist and neck into body fat.</div>
+      <div class="grid2">
+        <label class="field">Height feet<input id="s-ft" inputmode="numeric" placeholder="5"></label>
+        <label class="field">Inches<input id="s-in" inputmode="decimal" placeholder="9"></label>
+      </div>
+      <div class="segs" style="margin-top:10px">
+        <button class="seg on" data-bsex="m">Male</button>
+        <button class="seg" data-bsex="f">Female</button>
+      </div>
+    </div>
+
+    <div class="card" id="s-notify">
+      <h3>Notifications</h3>
+      <div class="small muted" style="line-height:1.45">Optional. A red number on the app icon for what is still due today.</div>
+      <button class="btn secondary" data-act="notifyon">Turn on notifications</button>
+    </div>
+
     <div class="card"><div class="small muted" style="line-height:1.45">Your plan starts empty. After this, open Settings and use Add exercise on each day to build it. Weights are in pounds.</div></div>
     <button class="btn" data-act="finish">Finish setup</button>`;
 
@@ -1918,7 +2103,22 @@ async function render(el) {
     if (e.target.id === 's-plan') syncPlan();
   };
 
+  let bodySex = 'm';
   el.onclick = async (e) => {
+    const bs = e.target.closest('[data-bsex]');
+    if (bs) {
+      bodySex = bs.dataset.bsex;
+      el.querySelectorAll('[data-bsex]').forEach((b) => b.classList.toggle('on', b === bs));
+      return;
+    }
+    if (e.target.closest('[data-act]')?.dataset.act === 'notifyon') {
+      const p = await NT.enable();
+      const msg = p === 'granted' ? 'Notifications are on.'
+        : p === 'unsupported' ? 'Open Tracker from its Home Screen icon to turn these on. You can do it later in Settings.'
+        : 'Not turned on. You can change this later in Settings.';
+      el.querySelector('#s-notify').innerHTML = `<h3>Notifications</h3><div class="small muted" style="line-height:1.45">${msg}</div>`;
+      return;
+    }
     const g = e.target.closest('[data-goal]');
     if (g) {
       goal = g.dataset.goal;
@@ -1949,6 +2149,18 @@ async function render(el) {
       (!(kcal > 0) ? el.querySelector('#s-kcal') : el.querySelector('#s-pro')).classList.add('shake');
       return;
     }
+    // Height is optional. If anything was typed it has to make sense.
+    const ftText = el.querySelector('#s-ft').value.trim();
+    const inText = el.querySelector('#s-in').value.trim();
+    let heightIn = null;
+    if (ftText || inText) {
+      heightIn = heightFrom(ftText, inText);
+      if (heightIn === null) {
+        el.querySelector('#s-ft').classList.add('shake');
+        el.querySelector('#s-in').classList.add('shake');
+        return;
+      }
+    }
     const days = keys.map((k, i) => ({
       key: k,
       title: el.querySelector(`[data-title="${k}"]`).value.trim() || `Workout ${i + 1}`,
@@ -1962,6 +2174,8 @@ async function render(el) {
     if (wt > 50 && wt < 600) await put('weights', { date: dateStr(), time: '07:00', lb: Math.round(wt * 10) / 10 });
     await setSetting('days', days);
     await setSetting('userName', el.querySelector('#s-name').value.trim());
+    if (heightIn !== null) await setSetting('heightIn', heightIn);
+    await setSetting('bodySex', bodySex);
     await setSetting('needsSetup', false);
     if (wantPlan) {
       await P.createPlan(planValues);
@@ -2077,6 +2291,8 @@ const { esc, fmtDate, fmtLong, openSheet, addDays, dayNum, nowTime, r1 } = __m['
 const { maybeAutoAdjust } = __m['js/autotargets.js'];
 const { getSetting } = __m['js/db.js'];
 const { targetFor } = __m['js/stats.js'];
+const { bodyProfile, bodyFatOf, fmtHeight, openBodySheet } = __m['js/body.js'];
+const { refreshBadge } = __m['js/notify.js'];
 
 let range = 90; // days shown, 0 means all
 
@@ -2122,6 +2338,7 @@ async function saveWeighIn(el, again) {
   if (!(lb > 50 && lb < 600)) { input.classList.add('shake'); input.focus(); return; }
   await put('weights', { date: dateStr(), time: nowTime(), lb: r1(lb) });
   await maybeAutoAdjust(); // protein follows this weigh in right away
+  await refreshBadge();
   again();
 }
 
@@ -2166,14 +2383,54 @@ function waistChart(entries, height = 150) {
   });
 }
 
-async function render(el) {
+// Body fat for every entry that has a waist and a neck. Uses your current height.
+function bodyFatChart(entries, prof, height = 150) {
+  const pts = entries.map((w) => ({ x: dayNum(w.date), y: bodyFatOf(w, prof) })).filter((p) => p.y !== null);
+  if (!pts.length) return '<div class="chart empty">Log your waist and neck to see body fat.</div>';
+  return chartSvg({
+    height,
+    xTicks: [],
+    series: [{ type: 'line', color: COLORS.ok, points: pts }],
+    fmt: (v) => `${v.toFixed(1)}%`,
+  });
+}
+
+const num = (v) => { const t = String(v).trim().replace(',', '.'); if (t === '') return null; const x = parseFloat(t); return Number.isFinite(x) ? x : NaN; };
+
+// Line under each entry: "32 in waist, 15 in neck, 14.2% fat".
+function measureText(w, prof) {
+  const parts = [`${w.inches} in waist`];
+  if (w.neck > 0) parts.push(`${w.neck} in neck`);
+  if (w.hip > 0) parts.push(`${w.hip} in hips`);
+  const bf = bodyFatOf(w, prof);
+  if (bf !== null) parts.push(`${bf.toFixed(1)}% fat`);
+  return parts.join(', ');
+}
+
+async function render(el, arg) {
   const today = dateStr();
   await maybeAutoAdjust(today); // also catches an edited or deleted weigh in
   const daily = await dailyWeights();
   const waist = await waistEntries();
   const entries = (await getAll('weights')).sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')));
+  const prof = await bodyProfile();
   const sunday = parseDate(today).getDay() === 0;
-  const waistThisWeek = waist.some((w) => weekStart(parseDate(w.date)) === weekStart(parseDate(today)));
+  const thisWeek = waist.filter((w) => weekStart(parseDate(w.date)) === weekStart(parseDate(today)));
+  const waistThisWeek = thisWeek.some((w) => w.inches > 0);
+  const neckThisWeek = thisWeek.some((w) => w.neck > 0);
+  const last = waist.length ? waist[waist.length - 1] : null;
+  const lastNeck = [...waist].reverse().find((w) => w.neck > 0);
+  const lastHip = [...waist].reverse().find((w) => w.hip > 0);
+  const latestBf = [...waist].reverse().map((w) => ({ w, bf: bodyFatOf(w, prof) })).find((x) => x.bf !== null);
+  let sundayNote = '';
+  if (sunday && !waistThisWeek) sundayNote = 'It is Sunday. Measure your waist and neck at the same spots as last time.';
+  else if (sunday && !neckThisWeek) sundayNote = 'It is Sunday. Add your neck too so the app can work out your body fat.';
+  const bfLine = !prof.heightIn
+    ? `<div class="small muted" style="margin-top:10px">Add your height once to turn waist and neck into body fat.</div>
+       <button class="btn secondary" data-act="height">Add height</button>`
+    : `<div class="row" style="margin-top:6px"><div>Body fat${latestBf ? `<div class="meta">${fmtDate(latestBf.w.date)}, US Navy tape method</div>` : ''}</div>
+         <div class="scheme">${latestBf ? `${latestBf.bf.toFixed(1)}%` : 'Log neck to see it'}</div></div>
+       <button class="link" data-act="height">Height ${fmtHeight(prof.heightIn)}${prof.sex === 'f' ? ', female formula' : ''}. Change</button>`;
 
   el.innerHTML = `
     <div class="header"><h1>Weight</h1></div>
@@ -2188,16 +2445,31 @@ async function render(el) {
       ${weightChart(daily, range)}
     </div>
 
-    <div class="card">
-      <h3>Waist</h3>
-      ${sunday && !waistThisWeek ? '<div class="banner" style="margin:0 0 10px">It is Sunday. Measure your waist at the same spot as last time.</div>' : ''}
+    <div class="card" id="bodycard">
+      <h3>Waist and neck</h3>
+      ${sundayNote ? `<div class="banner" style="margin:0 0 10px">${sundayNote}</div>` : ''}
+      <div class="small muted">Waist, ${prof.sex === 'f' ? 'at the narrowest point' : 'at your belly button'}</div>
       <div class="weighrow">
-        <input id="waist" inputmode="decimal" value="${waist.length ? waist[waist.length - 1].inches : ''}" placeholder="inches" aria-label="Waist in inches">
+        <input id="waist" inputmode="decimal" value="${last ? last.inches : ''}" placeholder="inches" aria-label="Waist in inches">
         <span class="muted">in</span>
       </div>
-      <button class="btn secondary" data-act="save-waist">Save waist</button>
+      <div class="small muted" style="margin-top:10px">Neck, just below the Adam's apple</div>
+      <div class="weighrow">
+        <input id="neck" inputmode="decimal" value="${lastNeck ? lastNeck.neck : ''}" placeholder="inches" aria-label="Neck in inches">
+        <span class="muted">in</span>
+      </div>
+      ${prof.sex === 'f' ? `
+      <div class="small muted" style="margin-top:10px">Hips, at the widest point</div>
+      <div class="weighrow">
+        <input id="hip" inputmode="decimal" value="${lastHip ? lastHip.hip : ''}" placeholder="inches" aria-label="Hips in inches">
+        <span class="muted">in</span>
+      </div>` : ''}
+      <button class="btn secondary" data-act="save-waist">Save measurements</button>
+      ${bfLine}
+      <div class="small muted" style="margin-top:12px">Waist</div>
       ${waistChart(waist)}
-      ${waist.slice(-4).reverse().map((w) => `<div class="row tap" data-act="edit-waist" data-id="${w.id}"><div>${fmtDate(w.date)}</div><div class="scheme">${w.inches} in</div></div>`).join('')}
+      ${prof.heightIn ? `<div class="small muted" style="margin-top:12px">Body fat %</div>${bodyFatChart(waist, prof)}` : ''}
+      ${waist.slice(-4).reverse().map((w) => `<div class="row tap" data-act="edit-waist" data-id="${w.id}"><div style="white-space:nowrap">${fmtDate(w.date)}</div><div class="scheme" style="white-space:normal;text-align:right">${measureText(w, prof)}</div></div>`).join('')}
     </div>
 
     <div class="card">
@@ -2216,28 +2488,87 @@ async function render(el) {
     if (act === 'save-weight') return saveWeighIn(el, () => render(el));
     if (act === 'range') { range = Number(btn.dataset.d); return render(el); }
     if (act === 'save-waist') {
-      const v = parseFloat(String(el.querySelector('#waist').value).replace(',', '.'));
-      if (!(v > 10 && v < 100)) return el.querySelector('#waist').classList.add('shake');
+      const bad = (id) => { const i = el.querySelector(id); i.classList.remove('shake'); void i.offsetWidth; i.classList.add('shake'); };
+      const v = num(el.querySelector('#waist').value);
+      if (!(v > 10 && v < 100)) return bad('#waist');
+      // Neck is optional. Blank means no neck this time.
+      const neck = num(el.querySelector('#neck').value);
+      if (neck !== null && !(neck > 8 && neck < 30)) return bad('#neck');
+      if (neck !== null && neck >= v) return bad('#neck'); // a neck bigger than the waist is a typo
+      const hipEl = el.querySelector('#hip');
+      const hip = hipEl ? num(hipEl.value) : null;
+      if (hip !== null && !(hip > 20 && hip < 80)) return bad('#hip');
       // Saving twice on the same day corrects today's entry instead of adding a second one.
       const same = waist.find((w) => w.date === today);
-      await put('waist', { ...(same || {}), date: today, inches: Math.round(v * 100) / 100 });
+      const row = { ...(same || {}), date: today, inches: Math.round(v * 100) / 100 };
+      if (neck !== null) row.neck = Math.round(neck * 100) / 100; else delete row.neck;
+      if (hipEl) { if (hip !== null) row.hip = Math.round(hip * 100) / 100; else delete row.hip; }
+      await put('waist', row);
+      await refreshBadge();
       return render(el);
     }
+    if (act === 'height') return openBodySheet(() => render(el));
     if (act === 'edit-weight') {
       const w = entries.find((x) => x.id === Number(btn.dataset.id));
       return editEntry(w, 'weights', 'lb', () => render(el));
     }
     if (act === 'edit-waist') {
       const w = waist.find((x) => x.id === Number(btn.dataset.id));
-      return editEntry(w, 'waist', 'inches', () => render(el));
+      return editMeasure(w, prof, () => render(el));
     }
   };
+
+  // Sunday reminder on Today links here: scroll to the measurements and open the keyboard.
+  if (arg === 'measure') {
+    const card = el.querySelector('#bodycard');
+    const box = el.querySelector('#waist');
+    if (card) setTimeout(() => { card.scrollIntoView({ block: 'start' }); if (box) box.focus(); }, 50);
+  }
 
   // Deep link: ?action=weight jumps to the input.
   if (new URLSearchParams(location.search).get('action') === 'weight') {
     const wi = el.querySelector('#wi');
     if (wi) { wi.focus(); wi.select(); }
   }
+}
+
+// Edit or delete one waist and neck entry.
+function editMeasure(row, prof, done) {
+  const showHip = prof.sex === 'f' || row.hip > 0;
+  const { root, close } = openSheet(`
+    <h2>Edit measurements</h2>
+    <label class="field">Date<input id="m-date" type="date" value="${row.date}"></label>
+    <label class="field">Waist inches<input id="m-waist" inputmode="decimal" value="${row.inches}"></label>
+    <label class="field">Neck inches, blank for none<input id="m-neck" inputmode="decimal" value="${row.neck > 0 ? row.neck : ''}"></label>
+    ${showHip ? `<label class="field">Hips inches, blank for none<input id="m-hip" inputmode="decimal" value="${row.hip > 0 ? row.hip : ''}"></label>` : ''}
+    <button class="btn" data-act="save">Save</button>
+    <button class="btn secondary" data-act="delete" style="color:#FBBF24">Delete entry</button>
+    <button class="btn secondary" data-act="cancel">Cancel</button>`);
+  root.addEventListener('click', async (e) => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (!act) return;
+    if (act === 'cancel') return close();
+    if (act === 'delete') { await remove('waist', row.id); await refreshBadge(); close(); return done(); }
+    if (act === 'save') {
+      const bad = (id) => root.querySelector(id).classList.add('shake');
+      const d = root.querySelector('#m-date').value;
+      const v = num(root.querySelector('#m-waist').value);
+      const neck = num(root.querySelector('#m-neck').value);
+      const hipEl = root.querySelector('#m-hip');
+      const hip = hipEl ? num(hipEl.value) : null;
+      if (!d) return bad('#m-date');
+      if (!(v > 10 && v < 100)) return bad('#m-waist');
+      if (neck !== null && !(neck > 8 && neck < 30 && neck < v)) return bad('#m-neck');
+      if (hip !== null && !(hip > 20 && hip < 80)) return bad('#m-hip');
+      const out = { ...row, date: d, inches: Math.round(v * 100) / 100 };
+      if (neck !== null) out.neck = Math.round(neck * 100) / 100; else delete out.neck;
+      if (hipEl) { if (hip !== null) out.hip = Math.round(hip * 100) / 100; else delete out.hip; }
+      await put('waist', out);
+      await refreshBadge();
+      close();
+      done();
+    }
+  });
 }
 
 function editEntry(row, store, field, done) {
@@ -2252,19 +2583,20 @@ function editEntry(row, store, field, done) {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (!act) return;
     if (act === 'cancel') return close();
-    if (act === 'delete') { await remove(store, row.id); close(); return done(); }
+    if (act === 'delete') { await remove(store, row.id); await refreshBadge(); close(); return done(); }
     if (act === 'save') {
       const v = parseFloat(String(root.querySelector('#x-val').value).replace(',', '.'));
       const d = root.querySelector('#x-date').value;
       if (!(v > 0) || !d) return;
       await put(store, { ...row, [field]: v, date: d });
+      await refreshBadge();
       close();
       done();
     }
   });
 }
 
-return { summaryLine, weighInHtml, proteinNote, saveWeighIn, weightChart, waistChart, render };
+return { summaryLine, weighInHtml, proteinNote, saveWeighIn, weightChart, waistChart, bodyFatChart, render };
 })();
 
 /* ===== js/screens/goal.js ===== */
@@ -3044,6 +3376,8 @@ const { savePhoto } = __m['js/photos.js'];
 const { esc } = __m['js/ui.js'];
 const { openSkipSheet } = __m['js/skip.js'];
 const GP = __m['js/goalplan.js'];
+const { measuredThisWeek } = __m['js/body.js'];
+const { refreshBadge } = __m['js/notify.js'];
 
 const GEAR = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>`;
 
@@ -3175,10 +3509,16 @@ async function render(el) {
           <input type="file" id="photo" accept="image/*" capture="environment" hidden></label></div>`);
     }
   }
+  // Sunday reminder, shown at the very top until both waist and neck are logged this week.
+  let sundayTop = '';
   if (d.getDay() === 0) {
-    const waist = await waistEntries();
-    if (!waist.some((w) => weekStart(parseDate(w.date)) === ws)) {
-      banners.push(`<a class="card linkcard" href="#/weight"><h3>Sunday</h3><div>Measure your waist and log it.</div></a>`);
+    const m = await measuredThisWeek(ws);
+    if (!m.waist || !m.neck) {
+      const msg = !m.waist
+        ? 'Measure your waist and neck today, same spots as last time.'
+        : 'Your waist is logged. Add your neck so the app can work out your body fat.';
+      sundayTop = `<a class="banner linkcard" id="sundaytop" href="#/weight/measure" style="margin:0 0 12px">
+        <b>It is Sunday.</b> ${msg}<div class="small" style="margin-top:6px;color:#34D399;font-weight:600">Tap to log</div></a>`;
     }
   }
 
@@ -3188,6 +3528,7 @@ async function render(el) {
       <a class="icon-btn" href="#/settings" aria-label="Settings">${GEAR}</a>
     </div>
     <p class="sub">${userName ? `Hi ${esc(userName)}. ` : ''}${long}</p>
+    ${sundayTop}
     ${weigh}
     ${banners.join('')}
     ${workout}
@@ -3225,6 +3566,7 @@ async function render(el) {
       render(el);
     }
   };
+  refreshBadge();
 }
 
 return { render };
@@ -5020,7 +5362,8 @@ __m['js/screens/progress.js'] = (function () {
 const { getAll, put, dateStr, weekStart, parseDate } = __m['js/db.js'];
 const { liftData, dailyWeights, waistEntries, foodTotals, targetFor } = __m['js/stats.js'];
 const { chartSvg, COLORS, autoFmt } = __m['js/charts.js'];
-const { weightChart, waistChart } = __m['js/screens/weight.js'];
+const { weightChart, waistChart, bodyFatChart } = __m['js/screens/weight.js'];
+const { bodyProfile } = __m['js/body.js'];
 const { nextTarget } = __m['js/progression.js'];
 const { loadHistory, weekTargets, getRule } = __m['js/targets.js'];
 const { esc, fmtW, fmtDate, addDays, dayNum, openSheet, mean } = __m['js/ui.js'];
@@ -5184,6 +5527,7 @@ async function weeklySummary(exercises, slots) {
 async function bodyHtml() {
   const daily = await dailyWeights();
   const waist = await waistEntries();
+  const prof = await bodyProfile();
   const checkIns = (await getAll('checkIns')).sort((a, b) => b.date.localeCompare(a.date));
   const photos = (await getAll('photos')).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
   if (photos.length) {
@@ -5202,6 +5546,7 @@ async function bodyHtml() {
       ${weightChart(daily, range)}
     </div>
     <div class="card"><h3>Waist</h3>${waistChart(waist)}</div>
+    <div class="card"><h3>Body fat</h3>${prof.heightIn ? bodyFatChart(waist, prof) : '<div class="muted small">Add your height on the Weight tab, then log your waist and neck, to see body fat here.</div>'}</div>
     <div class="card"><h3>Photos</h3>
       ${photos.length >= 1 ? `
         <div class="grid2">
@@ -5280,6 +5625,25 @@ const { openMiniPicker, miniSlots } = __m['js/skip.js'];
 const { openAddExercise, openEditSlot } = __m['js/plan.js'];
 const { targetFor } = __m['js/stats.js'];
 const { exportAll, countsOf, importAll, resetAll, resetProgress, csvOf, shareOrDownload, exportJsonFile } = __m['js/backup.js'];
+const NT = __m['js/notify.js'];
+const { bodyProfile, fmtHeight, openBodySheet } = __m['js/body.js'];
+
+// Notifications card. Shared with the quick setup.
+function notifyCardBody(perm, on) {
+  if (perm === 'unsupported') {
+    return `<div class="small muted" style="line-height:1.45">Open Tracker from its Home Screen icon to turn on notifications. They do not work in a Safari tab. iPhone needs iOS 16.4 or newer.</div>`;
+  }
+  if (perm === 'denied') {
+    return `<div class="small muted" style="line-height:1.45">Notifications are blocked. Turn them on in iPhone Settings, Notifications, Tracker. Then come back here.</div>`;
+  }
+  if (perm === 'granted' && on) {
+    return `<div class="small muted" style="line-height:1.45">On. The app icon shows a red number for what is still due today: your weigh in, and on Sunday your waist and neck.</div>
+      <button class="btn secondary" data-act="notifytest">Send a test notification</button>
+      <button class="btn secondary" data-act="notifyoff">Turn off</button>`;
+  }
+  return `<div class="small muted" style="line-height:1.45">Get a red number on the app icon for what is still due today, and notifications from the app.</div>
+    <button class="btn" data-act="notifyon">Turn on notifications</button>`;
+}
 
 function badges(s) {
   const out = [];
@@ -5305,6 +5669,9 @@ async function render(el) {
   const waterOn = await getSetting('waterOn', false);
   const lastExport = await getSetting('lastExport', null);
   const fontId = await getSetting('font', 'system');
+  const notifyPerm = NT.permission();
+  const notifyOn = await getSetting('notifyOn', false);
+  const prof = await bodyProfile();
   const target = await targetFor(dateStr());
   const dayList = await getDays();
   const autoProtein = await getSetting('autoProtein', true);
@@ -5394,6 +5761,17 @@ async function render(el) {
     </div>
 
     <div class="card">
+      <h3>Notifications</h3>
+      ${notifyCardBody(notifyPerm, notifyOn)}
+    </div>
+
+    <div class="card">
+      <h3>Body fat</h3>
+      <div class="small muted" style="line-height:1.45">${prof.heightIn ? `Height ${fmtHeight(prof.heightIn)}, ${prof.sex === 'f' ? 'female' : 'male'} formula. Body fat comes from your waist and neck on the Weight tab.` : 'Add your height to turn your waist and neck into body fat.'}</div>
+      <button class="btn secondary" data-act="bodyset">${prof.heightIn ? 'Change height' : 'Add height'}</button>
+    </div>
+
+    <div class="card">
       <h3>Goal plan</h3>
       <div class="small muted" style="line-height:1.45">The Goal tab holds your week by week plan for a cut, a lean bulk or holding your weight. Open on:</div>
       <div class="segs" style="margin-top:8px">
@@ -5477,6 +5855,13 @@ async function render(el) {
     if (act === 'startscreen') { await setSetting('startScreen', btn.dataset.val); return again(); }
     if (act === 'rule') { await setSetting('moveUpRule', btn.dataset.val); return again(); }
     if (act === 'rest') { await setSetting('restTimerSeconds', Number(btn.dataset.val)); return again(); }
+    if (act === 'notifyon') { await NT.enable(); return again(); }
+    if (act === 'notifyoff') { await NT.disable(); return again(); }
+    if (act === 'notifytest') {
+      try { await NT.sendTest(); } catch (err) { alert(`Could not send: ${err.message || err}`); }
+      return;
+    }
+    if (act === 'bodyset') return openBodySheet(again);
     if (act === 'edit') {
       const slot = slotsAll.find((s) => s.id === btn.dataset.slot);
       const sibs = slotsAll.filter((x) => x.exerciseId === slot.exerciseId && x.id !== slot.id);
@@ -5826,7 +6211,9 @@ async function addWhatsNew(name) {
   const html = await changes.bannerHtml();
   if (!html || document.getElementById('whatsnew')) return;
   const head = app.querySelector('.header');
-  const anchor = head && head.nextElementSibling && head.nextElementSibling.classList.contains('sub') ? head.nextElementSibling : head;
+  const sub = head && head.nextElementSibling && head.nextElementSibling.classList.contains('sub') ? head.nextElementSibling : head;
+  // The Sunday reminder stays on top, so the update card goes under it.
+  const anchor = document.getElementById('sundaytop') || sub;
   if (anchor) anchor.insertAdjacentHTML('afterend', html); else app.insertAdjacentHTML('afterbegin', html);
   const card = document.getElementById('whatsnew');
   card.querySelector('[data-wn="close"]').addEventListener('click', async (e) => {

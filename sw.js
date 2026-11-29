@@ -1,7 +1,7 @@
 // Service worker: caches every app file so the app opens with no signal.
 // To ship an update, bump VERSION. Old caches are deleted on activate.
 // Bump this number every time you push a change. Phones then show "Update available".
-const VERSION = 'v30';
+const VERSION = 'v31';
 const CACHE = 'tracker-' + VERSION;
 
 const ASSETS = [
@@ -66,4 +66,30 @@ self.addEventListener('fetch', (event) => {
         .catch(() => (req.mode === 'navigate' ? caches.match('index.html') : Response.error()));
     })
   );
+});
+
+// Tapping a notification opens the app (or brings it to the front) on the right screen.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const url = new URL((event.notification.data && event.notification.data.url) || './', self.registration.scope).href;
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      for (const c of list) {
+        if ('focus' in c) { if ('navigate' in c) c.navigate(url).catch(() => {}); return c.focus(); }
+      }
+      return self.clients.openWindow(url);
+    })
+  );
+});
+
+// Ready for real push from a server later. iOS requires every push to show a notification.
+self.addEventListener('push', (event) => {
+  let d = {};
+  try { d = event.data ? event.data.json() : {}; } catch (e) { d = { body: event.data ? event.data.text() : '' }; }
+  event.waitUntil(self.registration.showNotification(d.title || 'Tracker', {
+    body: d.body || 'Open Tracker to log today.',
+    icon: 'icon-192.png',
+    badge: 'icon-192.png',
+    data: { url: d.url || './#/today' },
+  }));
 });
