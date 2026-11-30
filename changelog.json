@@ -2,6 +2,17 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v32",
+      "date": "2026-11-30",
+      "title": "Themes and text size",
+      "items": [
+        { "type": "new", "text": "Settings has a Theme card. Pick Navy, Midnight, Slate, Grape, Ember or Light. Each button shows its own colors, and the whole app changes right away, charts too." },
+        { "type": "new", "text": "Settings has a Text size slider. Slide it to make all text smaller or bigger, from 70% up to 120%. Quick buttons set 80%, 85%, 90% or Normal in one tap." },
+        { "type": "new", "text": "Typing boxes never get smaller than normal, so the phone does not zoom in when you tap one, even at small sizes." },
+        { "type": "new", "text": "Your theme and text size are kept and used from the moment the app opens." }
+      ]
+    },
+    {
       "version": "v31",
       "date": "2026-11-29",
       "title": "Neck, body fat and notifications",

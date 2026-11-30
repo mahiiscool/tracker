@@ -611,7 +611,69 @@ function applyFont(id) {
 // Used before the database is open, so the right font shows from the first frame.
 try { const saved = localStorage.getItem('font'); if (saved) applyFont(saved); } catch { /* ignore */ }
 
-return { esc, fmtW, fmtDate, addDays, openSheet, CHECK, dayNum, diffDays, mean, r1, nowTime, fmtLong, FONTS, applyFont };
+// Color themes. Every color in the app reads from these CSS variables, so one switch repaints everything.
+// onAccent, onOk and onWarn are the text colors used on top of a filled button of that color.
+// macroC and macroF are the carbs and fat parts of the macro bar on the Food tab.
+const THEMES = [
+  { id: 'navy', label: 'Navy', scheme: 'dark',
+    bg: '#0A1222', surface: '#121D33', raised: '#1A2742', border: '#24345A', accent: '#3B82F6', accent2: '#60A5FA',
+    ok: '#34D399', warn: '#FBBF24', text: '#E8EEF8', muted: '#8EA0BF', onAccent: '#FFFFFF', onOk: '#05261B', onWarn: '#2B2000',
+    macroC: '#6B7FA8', macroF: '#3E4F7A' },
+  { id: 'midnight', label: 'Midnight', scheme: 'dark',
+    bg: '#000000', surface: '#0F0F11', raised: '#1C1C1F', border: '#2C2C31', accent: '#3B82F6', accent2: '#60A5FA',
+    ok: '#34D399', warn: '#FBBF24', text: '#F2F2F7', muted: '#8E8E93', onAccent: '#FFFFFF', onOk: '#05261B', onWarn: '#2B2000',
+    macroC: '#6E6E78', macroF: '#44444C' },
+  { id: 'slate', label: 'Slate', scheme: 'dark',
+    bg: '#111317', surface: '#1A1D23', raised: '#242830', border: '#343944', accent: '#4F8CF0', accent2: '#7AA7F5',
+    ok: '#34D399', warn: '#FBBF24', text: '#ECEEF2', muted: '#9AA1AE', onAccent: '#FFFFFF', onOk: '#05261B', onWarn: '#2B2000',
+    macroC: '#76808F', macroF: '#4A515E' },
+  { id: 'grape', label: 'Grape', scheme: 'dark',
+    bg: '#120E1F', surface: '#1B1530', raised: '#251D40', border: '#372B5E', accent: '#8B5CF6', accent2: '#A78BFA',
+    ok: '#34D399', warn: '#FBBF24', text: '#EEE9FB', muted: '#A397C2', onAccent: '#FFFFFF', onOk: '#05261B', onWarn: '#2B2000',
+    macroC: '#7C6FA8', macroF: '#4B3F7A' },
+  { id: 'ember', label: 'Ember', scheme: 'dark',
+    bg: '#17110E', surface: '#221915', raised: '#2E221C', border: '#473429', accent: '#EA580C', accent2: '#FB923C',
+    ok: '#34D399', warn: '#F87171', text: '#F7EEE8', muted: '#B39E90', onAccent: '#FFFFFF', onOk: '#05261B', onWarn: '#3B0A0A',
+    macroC: '#A8806B', macroF: '#6B4A3A' },
+  { id: 'light', label: 'Light', scheme: 'light',
+    bg: '#F2F4F8', surface: '#FFFFFF', raised: '#E9EDF4', border: '#D3DAE6', accent: '#2563EB', accent2: '#1D4ED8',
+    ok: '#047857', warn: '#B45309', text: '#0F172A', muted: '#5B6478', onAccent: '#FFFFFF', onOk: '#FFFFFF', onWarn: '#FFFFFF',
+    macroC: '#94A3B8', macroF: '#CBD5E1' },
+];
+const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ');
+function applyTheme(id) {
+  const t = THEMES.find((x) => x.id === id) || THEMES[0];
+  const s = document.documentElement.style;
+  const vars = {
+    bg: t.bg, surface: t.surface, raised: t.raised, border: t.border, accent: t.accent, 'accent-2': t.accent2,
+    ok: t.ok, warn: t.warn, text: t.text, muted: t.muted, 'on-accent': t.onAccent, 'on-ok': t.onOk, 'on-warn': t.onWarn,
+    'macro-c': t.macroC, 'macro-f': t.macroF,
+    'bg-rgb': rgbOf(t.bg), 'surface-rgb': rgbOf(t.surface), 'accent-rgb': rgbOf(t.accent), 'accent-2-rgb': rgbOf(t.accent2),
+    'ok-rgb': rgbOf(t.ok), 'warn-rgb': rgbOf(t.warn),
+  };
+  for (const [k, v] of Object.entries(vars)) s.setProperty(`--${k}`, v);
+  s.colorScheme = t.scheme;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', t.bg);
+  try { localStorage.setItem('theme', t.id); } catch { /* the saved setting still works */ }
+}
+
+// Text size as a percent of normal. Inputs never go below 16px, or iPhone zooms in when you tap them.
+const TEXT_MIN = 70;
+const TEXT_MAX = 120;
+function applyTextSize(pct) {
+  const p = Math.min(TEXT_MAX, Math.max(TEXT_MIN, Math.round(Number(pct) || 100)));
+  document.documentElement.style.setProperty('--fs', String(p / 100));
+  try { localStorage.setItem('textSize', String(p)); } catch { /* the saved setting still works */ }
+  return p;
+}
+try {
+  const th = localStorage.getItem('theme'); if (th) applyTheme(th);
+  const ts = localStorage.getItem('textSize'); if (ts) applyTextSize(ts);
+} catch { /* ignore */ }
+
+return { esc, fmtW, fmtDate, addDays, openSheet, CHECK, dayNum, diffDays, mean, r1, nowTime, fmtLong, FONTS, applyFont,
+  THEMES, applyTheme, applyTextSize, TEXT_MIN, TEXT_MAX };
 })();
 
 /* ===== js/body.js ===== */
@@ -1970,7 +2032,7 @@ function friendSetupSheet() {
     <h2>Set this up for someone else?</h2>
     <div class="muted small" style="line-height:1.45">This erases everything on this phone: the plan, workouts, weigh ins, food and photos. If this is your own phone, export a backup first from Settings. A friend using their own phone has nothing of yours on it, so they can go ahead.</div>
     <label class="field">Type RESET to continue<input id="n-word" autocapitalize="characters" placeholder="RESET"></label>
-    <button class="btn" data-act="go" style="background:#FBBF24;color:#2b2000">Erase and start setup</button>
+    <button class="btn" data-act="go" style="background:var(--warn);color:var(--on-warn)">Erase and start setup</button>
     <button class="btn secondary" data-act="cancel">Cancel</button>`);
   root.addEventListener('click', async (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
@@ -2194,7 +2256,9 @@ __m['js/charts.js'] = (function () {
 // Tiny SVG chart renderer in the app theme. No library needed, works offline.
 // series: [{ type: 'bars' | 'line' | 'dots' | 'steps', points: [{x, y, color?}], color?, name?, dots? }]
 const W = 360;
-const C = { grid: '#24345A', text: '#8EA0BF', blue: '#3B82F6', light: '#60A5FA', ok: '#34D399', warn: '#FBBF24' };
+// Colors are CSS variables, so charts follow the chosen theme. They are set with style=, because
+// SVG color attributes do not understand var().
+const C = { grid: 'var(--border)', text: 'var(--muted)', blue: 'var(--accent)', light: 'var(--accent-2)', ok: 'var(--ok)', warn: 'var(--warn)' };
 const COLORS = C;
 
 function niceStep(raw) {
@@ -2239,11 +2303,11 @@ function chartSvg({ height = 180, series, xTicks = [], yMin = null, yMax = null,
 
   let out = `<svg class="chart" viewBox="0 0 ${W} ${height}" role="img">`;
   for (const t of ticks) {
-    out += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(t)}" y2="${Y(t)}" stroke="${C.grid}" stroke-width="1"/>`;
-    out += `<text x="${m.l - 6}" y="${Y(t) + 3}" fill="${C.text}" font-size="10" text-anchor="end">${f(t, tickStep)}</text>`;
+    out += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(t)}" y2="${Y(t)}" style="stroke:${C.grid}" stroke-width="1"/>`;
+    out += `<text x="${m.l - 6}" y="${Y(t) + 3}" style="fill:${C.text}" font-size="10" text-anchor="end">${f(t, tickStep)}</text>`;
   }
   for (const t of xTicks) {
-    out += `<text x="${X(t.x)}" y="${height - 6}" fill="${C.text}" font-size="10" text-anchor="middle">${t.label}</text>`;
+    out += `<text x="${X(t.x)}" y="${height - 6}" style="fill:${C.text}" font-size="10" text-anchor="middle">${t.label}</text>`;
   }
   for (const s of series) {
     const col = s.color || C.blue;
@@ -2254,20 +2318,20 @@ function chartSvg({ height = 180, series, xTicks = [], yMin = null, yMax = null,
       const base = Y(Math.max(lo, 0));
       for (const p of sorted) {
         const y = Y(p.y);
-        out += `<rect x="${X(p.x) - bw / 2}" y="${Math.min(y, base)}" width="${bw}" height="${Math.max(1, Math.abs(base - y))}" rx="3" fill="${p.color || col}"/>`;
+        out += `<rect x="${X(p.x) - bw / 2}" y="${Math.min(y, base)}" width="${bw}" height="${Math.max(1, Math.abs(base - y))}" rx="3" style="fill:${p.color || col}"/>`;
       }
     } else if (s.type === 'line') {
-      out += `<polyline fill="none" stroke="${col}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="${sorted.map((p) => `${X(p.x)},${Y(p.y)}`).join(' ')}"/>`;
-      if (s.dots !== false && sorted.length < 40) for (const p of sorted) out += `<circle cx="${X(p.x)}" cy="${Y(p.y)}" r="3" fill="${col}"/>`;
+      out += `<polyline fill="none" style="stroke:${col}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="${sorted.map((p) => `${X(p.x)},${Y(p.y)}`).join(' ')}"/>`;
+      if (s.dots !== false && sorted.length < 40) for (const p of sorted) out += `<circle cx="${X(p.x)}" cy="${Y(p.y)}" r="3" style="fill:${col}"/>`;
     } else if (s.type === 'dots') {
-      for (const p of sorted) out += `<circle cx="${X(p.x)}" cy="${Y(p.y)}" r="3" fill="${col}" fill-opacity="0.55"/>`;
+      for (const p of sorted) out += `<circle cx="${X(p.x)}" cy="${Y(p.y)}" r="3" style="fill:${col}" fill-opacity="0.55"/>`;
     } else if (s.type === 'steps') {
       let d = '';
       sorted.forEach((p, i) => {
         d += i === 0 ? `M${X(p.x)},${Y(p.y)}` : `H${X(p.x)}V${Y(p.y)}`;
       });
       d += `H${X(x1)}`;
-      out += `<path d="${d}" fill="none" stroke="${col}" stroke-width="2" stroke-dasharray="5 4"/>`;
+      out += `<path d="${d}" fill="none" style="stroke:${col}" stroke-width="2" stroke-dasharray="5 4"/>`;
     }
   }
   out += '</svg>';
@@ -2542,7 +2606,7 @@ function editMeasure(row, prof, done) {
     <label class="field">Neck inches, blank for none<input id="m-neck" inputmode="decimal" value="${row.neck > 0 ? row.neck : ''}"></label>
     ${showHip ? `<label class="field">Hips inches, blank for none<input id="m-hip" inputmode="decimal" value="${row.hip > 0 ? row.hip : ''}"></label>` : ''}
     <button class="btn" data-act="save">Save</button>
-    <button class="btn secondary" data-act="delete" style="color:#FBBF24">Delete entry</button>
+    <button class="btn secondary" data-act="delete" style="color:var(--warn)">Delete entry</button>
     <button class="btn secondary" data-act="cancel">Cancel</button>`);
   root.addEventListener('click', async (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
@@ -2577,7 +2641,7 @@ function editEntry(row, store, field, done) {
     <label class="field">Date<input id="x-date" type="date" value="${row.date}"></label>
     <label class="field">${field === 'lb' ? 'Weight lb' : 'Waist inches'}<input id="x-val" inputmode="decimal" value="${row[field]}"></label>
     <button class="btn" data-act="save">Save</button>
-    <button class="btn secondary" data-act="delete" style="color:#FBBF24">Delete entry</button>
+    <button class="btn secondary" data-act="delete" style="color:var(--warn)">Delete entry</button>
     <button class="btn secondary" data-act="cancel">Cancel</button>`);
   root.addEventListener('click', async (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
@@ -3021,7 +3085,7 @@ async function goalSheet(plan, done, opts = {}) {
     <button class="btn" data-act="save">${isNew ? 'Create plan' : 'Save'}</button>
     ${isNew ? '' : `<button class="btn secondary" data-act="restart">Restart plan from this week</button>
       <button class="btn secondary" data-act="newgoal">Start a new goal</button>
-      <button class="btn secondary" data-act="off" style="color:#FBBF24">Turn off the plan</button>`}
+      <button class="btn secondary" data-act="off" style="color:var(--warn)">Turn off the plan</button>`}
     <button class="btn secondary" data-act="cancel">Cancel</button>`);
   const form = F.mount(root, { idp: 'g', withType: true, withStart: true, p, isNew, activity: () => activity });
 
@@ -3480,7 +3544,7 @@ async function render(el) {
     banners.push(`<div class="card"><h3>Targets updated</h3>
       <div>Your weight is about ${auto.weight} lb, so your ${parts.join(' and ')}. Same ratio as before.</div>
       <button class="btn secondary" data-act="autook">Got it</button>
-      <button class="btn secondary" data-act="autoundo" style="color:#FBBF24">Undo and stop following my weight</button></div>`);
+      <button class="btn secondary" data-act="autoundo" style="color:var(--warn)">Undo and stop following my weight</button></div>`);
   }
   if (await backupDue()) {
     banners.push(`<div class="card"><h3>Backup</h3><div>It has been a week since your last backup.</div>
@@ -3518,7 +3582,7 @@ async function render(el) {
         ? 'Measure your waist and neck today, same spots as last time.'
         : 'Your waist is logged. Add your neck so the app can work out your body fat.';
       sundayTop = `<a class="banner linkcard" id="sundaytop" href="#/weight/measure" style="margin:0 0 12px">
-        <b>It is Sunday.</b> ${msg}<div class="small" style="margin-top:6px;color:#34D399;font-weight:600">Tap to log</div></a>`;
+        <b>It is Sunday.</b> ${msg}<div class="small" style="margin-top:6px;color:var(--ok);font-weight:600">Tap to log</div></a>`;
     }
   }
 
@@ -3735,7 +3799,7 @@ function openEditSlot(slot, ex, onDone, siblings = []) {
     <div class="grid3" style="margin-top:8px">
       <button class="btn secondary" data-act="up" style="margin:0">Move up</button>
       <button class="btn secondary" data-act="down" style="margin:0">Move down</button>
-      <button class="btn secondary" data-act="remove" style="margin:0;color:#FBBF24">Remove</button>
+      <button class="btn secondary" data-act="remove" style="margin:0;color:var(--warn)">Remove</button>
     </div>
     <button class="btn secondary" data-act="cancel">Cancel</button>
   `);
@@ -4066,7 +4130,7 @@ function openResetDay(day, list, ws, done) {
     ${comboTxt}
     <button class="btn" data-act="move">Move it to last week</button>
     <div class="muted small" style="margin:6px 0 10px">For sets from last week that you logged late. They count as last week's lifts, this week's targets are rebuilt from them, and ${DAY_NAMES[day]} is open again.</div>
-    <button class="btn secondary" data-act="erase" style="color:#FBBF24">Erase this week's ${DAY_NAMES[day]}</button>
+    <button class="btn secondary" data-act="erase" style="color:var(--warn)">Erase this week's ${DAY_NAMES[day]}</button>
     <div class="muted small" style="margin:6px 0 10px">Deletes the sets and any skip logged for it this week.</div>
     <button class="btn secondary" data-act="cancel">Cancel</button>`);
   root.addEventListener('click', async (e) => {
@@ -4925,8 +4989,8 @@ function judgeBox(j) {
   if (j.small) return '<div class="jbox muted small">Small item, too few calories to judge.</div>';
   const sp = j.split;
   const bar = sp ? `
-    <div class="jbar"><i style="width:${sp.p}%;background:#3B82F6"></i><i style="width:${sp.c}%;background:#6B7FA8"></i><i style="width:${sp.f}%;background:#3E4F7A"></i></div>
-    <div class="legend"><span><i style="background:#3B82F6"></i>Protein ${n0(sp.p)}%</span><span><i style="background:#6B7FA8"></i>Carbs ${n0(sp.c)}%</span><span><i style="background:#3E4F7A"></i>Fat ${n0(sp.f)}%</span></div>` : '';
+    <div class="jbar"><i style="width:${sp.p}%;background:var(--accent)"></i><i style="width:${sp.c}%;background:var(--macro-c)"></i><i style="width:${sp.f}%;background:var(--macro-f)"></i></div>
+    <div class="legend"><span><i style="background:var(--accent)"></i>Protein ${n0(sp.p)}%</span><span><i style="background:var(--macro-c)"></i>Carbs ${n0(sp.c)}%</span><span><i style="background:var(--macro-f)"></i>Fat ${n0(sp.f)}%</span></div>` : '';
   return `
     <div class="jbox">
       <div>${judgeBadge(j)}</div>
@@ -4944,11 +5008,11 @@ function ring(value, goal, label, unit) {
   return `
     <div class="ringbox">
       <svg viewBox="0 0 120 120" class="ring">
-        <circle cx="60" cy="60" r="${r}" fill="none" stroke="#24345A" stroke-width="10"/>
-        <circle cx="60" cy="60" r="${r}" fill="none" stroke="${over ? '#FBBF24' : '#3B82F6'}" stroke-width="10" stroke-linecap="round"
+        <circle cx="60" cy="60" r="${r}" fill="none" style="stroke:var(--border)" stroke-width="10"/>
+        <circle cx="60" cy="60" r="${r}" fill="none" style="stroke:${over ? 'var(--warn)' : 'var(--accent)'}" stroke-width="10" stroke-linecap="round"
           stroke-dasharray="${c * pct} ${c}" transform="rotate(-90 60 60)"/>
-        <text x="60" y="58" text-anchor="middle" fill="#E8EEF8" font-size="20" font-weight="700">${n0(value)}</text>
-        <text x="60" y="76" text-anchor="middle" fill="#8EA0BF" font-size="11">of ${n0(goal)} ${unit}</text>
+        <text x="60" y="58" text-anchor="middle" style="fill:var(--text)" font-size="20" font-weight="700">${n0(value)}</text>
+        <text x="60" y="76" text-anchor="middle" style="fill:var(--muted)" font-size="11">of ${n0(goal)} ${unit}</text>
       </svg>
       <div class="ringlabel">${label}</div>
       <div class="small ${left < 0 ? 'low' : 'muted'}">${left >= 0 ? `${left} ${unit} left` : `${-left} ${unit} over`}</div>
@@ -5166,7 +5230,7 @@ async function editEntry(row, done) {
     <h2>Edit entry</h2>${fields(row)}
     <div id="e-judge">${judgeBox(judgeFood(row, t))}</div>
     <button class="btn" data-act="save">Save</button>
-    <button class="btn secondary" data-act="delete" style="color:#FBBF24">Delete entry</button>
+    <button class="btn secondary" data-act="delete" style="color:var(--warn)">Delete entry</button>
     <button class="btn secondary" data-act="cancel">Cancel</button>`);
   root.addEventListener('input', () => {
     root.querySelector('#e-judge').innerHTML = judgeBox(judgeFood({ ...read(root) }, t));
@@ -5193,7 +5257,7 @@ function editPreset(p, done, logAfter = false) {
     ${logAfter ? '<div class="muted small">Enter the numbers once. They are saved for next time and this one gets logged now.</div>' : ''}
     ${fields(row)}
     <button class="btn" data-act="save">${logAfter ? 'Save and log' : 'Save'}</button>
-    ${p ? '<button class="btn secondary" data-act="left">Move earlier</button><button class="btn secondary" data-act="delete" style="color:#FBBF24">Delete preset</button>' : ''}
+    ${p ? '<button class="btn secondary" data-act="left">Move earlier</button><button class="btn secondary" data-act="delete" style="color:var(--warn)">Delete preset</button>' : ''}
     <button class="btn secondary" data-act="cancel">Cancel</button>`);
   root.addEventListener('click', async (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
@@ -5620,7 +5684,7 @@ const { GOALS, ACTIVITY, suggestTargets } = __m['js/goals.js'];
 const { dailyWeights } = __m['js/stats.js'];
 const { friendSetupSheet } = __m['js/screens/setup.js'];
 const { steadyWeight, latestWeight } = __m['js/autotargets.js'];
-const { esc, fmtW, openSheet, FONTS, applyFont } = __m['js/ui.js'];
+const { esc, fmtW, openSheet, FONTS, applyFont, THEMES, applyTheme, applyTextSize, TEXT_MIN, TEXT_MAX } = __m['js/ui.js'];
 const { openMiniPicker, miniSlots } = __m['js/skip.js'];
 const { openAddExercise, openEditSlot } = __m['js/plan.js'];
 const { targetFor } = __m['js/stats.js'];
@@ -5669,6 +5733,8 @@ async function render(el) {
   const waterOn = await getSetting('waterOn', false);
   const lastExport = await getSetting('lastExport', null);
   const fontId = await getSetting('font', 'system');
+  const themeId = await getSetting('theme', 'navy');
+  const textSize = await getSetting('textSize', 100);
   const notifyPerm = NT.permission();
   const notifyOn = await getSetting('notifyOn', false);
   const prof = await bodyProfile();
@@ -5731,7 +5797,7 @@ async function render(el) {
 
     <a class="card linkcard" href="#/changes" style="display:flex;align-items:center;justify-content:space-between">
       <div><h3 style="margin:0">What's new</h3><div class="small muted" style="margin-top:4px">Every update and fix, newest first</div></div>
-      <span class="muted" style="font-size:22px">&rsaquo;</span>
+      <span class="muted" style="font-size:calc(22px * var(--fs, 1))">&rsaquo;</span>
     </a>
 
     <div class="card">
@@ -5749,6 +5815,31 @@ async function render(el) {
       <h3>Rest timer</h3>
       <div class="segs">
         ${[[0, 'Off'], [60, '60s'], [90, '90s'], [120, '2 min'], [180, '3 min']].map(([v, l]) => seg('rest', v, l, rest)).join('')}
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Theme</h3>
+      <div class="small muted" style="line-height:1.45">Pick the colors for the whole app. Each button shows its own colors.</div>
+      <div class="themes">
+        ${THEMES.map((t) => `<button class="themebtn ${t.id === themeId ? 'on' : ''}" data-act="theme" data-val="${t.id}"
+          style="background:${t.surface};color:${t.text};border-color:${t.id === themeId ? t.accent : t.border}">
+          <span class="sw"><i style="background:${t.accent}"></i><i style="background:${t.ok}"></i><i style="background:${t.warn}"></i></span>
+          ${t.label}</button>`).join('')}
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Text size</h3>
+      <div class="small muted" style="line-height:1.45">Slide to make all text smaller or bigger. Typing boxes stay big enough that the phone does not zoom in.</div>
+      <div class="sizerow">
+        <span class="muted" style="font-size:13px">A</span>
+        <input type="range" id="textsize" data-ts="1" min="${TEXT_MIN}" max="${TEXT_MAX}" step="1" value="${textSize}" aria-label="Text size">
+        <span class="muted" style="font-size:22px">A</span>
+      </div>
+      <div class="sizeval"><b id="textsizeval">${textSize}%</b></div>
+      <div class="segs" style="margin-top:8px">
+        ${[80, 85, 90, 100].map((v) => seg('textsizeset', v, v === 100 ? 'Normal' : `${v}%`, textSize)).join('')}
       </div>
     </div>
 
@@ -5836,9 +5927,9 @@ async function render(el) {
       <h3>Data on this phone</h3>
       <div class="row"><div>Storage</div><div class="scheme">${persisted}</div></div>
       ${counts.join('')}
-      <button class="btn secondary" data-act="resetprog" style="color:#FBBF24">Reset progress</button>
+      <button class="btn secondary" data-act="resetprog" style="color:var(--warn)">Reset progress</button>
       <div class="small muted" style="margin-top:6px">Clears the logs you choose. Your plan and presets stay.</div>
-      <button class="btn secondary" data-act="reset" style="color:#FBBF24">Reset everything</button>
+      <button class="btn secondary" data-act="reset" style="color:var(--warn)">Reset everything</button>
       <button class="btn secondary" data-act="notme">I'm not Mahi</button>
       <div class="small muted" style="margin-top:6px">Wipes this phone and starts a fresh setup for someone else.</div>
     </div>
@@ -5852,6 +5943,8 @@ async function render(el) {
     if (act === 'goal') { await setSetting('goal', btn.dataset.val); return again(); }
     if (act === 'recalc') return recalcSheet(again);
     if (act === 'font') { applyFont(btn.dataset.val); await setSetting('font', btn.dataset.val); return again(); }
+    if (act === 'theme') { applyTheme(btn.dataset.val); await setSetting('theme', btn.dataset.val); return again(); }
+    if (act === 'textsizeset') { await setSetting('textSize', applyTextSize(btn.dataset.val)); return again(); }
     if (act === 'startscreen') { await setSetting('startScreen', btn.dataset.val); return again(); }
     if (act === 'rule') { await setSetting('moveUpRule', btn.dataset.val); return again(); }
     if (act === 'rest') { await setSetting('restTimerSeconds', Number(btn.dataset.val)); return again(); }
@@ -5877,7 +5970,16 @@ async function render(el) {
     if (act === 'notme') return friendSetupSheet();
     if (act === 'minipick') return openMiniPicker(again);
   };
+  // Dragging the slider resizes the text live. The page is not redrawn mid drag, so the slider stays under the finger.
+  el.oninput = (e) => {
+    if (!e.target.dataset.ts) return;
+    const p = applyTextSize(e.target.value);
+    const lab = el.querySelector('#textsizeval');
+    if (lab) lab.textContent = `${p}%`;
+    el.querySelectorAll('[data-act="textsizeset"]').forEach((b) => b.classList.toggle('on', Number(b.dataset.val) === p));
+  };
   el.onchange = async (e) => {
+    if (e.target.dataset.ts) { await setSetting('textSize', applyTextSize(e.target.value)); return; }
     if (e.target.dataset.act === 'water') { await setSetting('waterOn', e.target.checked); return; }
     if (e.target.dataset.act === 'autoprotein') { await setSetting('autoProtein', e.target.checked); await rebaseline(); return render(el); }
     if (e.target.dataset.act === 'autokcal') { await setSetting('autoKcal', e.target.checked); await rebaseline(); return render(el); }
@@ -5984,7 +6086,7 @@ function resetSheet() {
     <h2>Reset everything?</h2>
     <div class="muted small">This erases every workout, weigh in, meal and photo on this phone. Export a backup first. Type RESET to continue.</div>
     <label class="field"><input id="r-word" autocapitalize="characters" placeholder="RESET"></label>
-    <button class="btn" data-act="go" style="background:#FBBF24;color:#2b2000">Erase everything</button>
+    <button class="btn" data-act="go" style="background:var(--warn);color:var(--on-warn)">Erase everything</button>
     <button class="btn secondary" data-act="cancel">Cancel</button>`);
   root.addEventListener('click', async (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
@@ -6008,7 +6110,7 @@ function resetProgressSheet() {
     <label class="check-line"><input type="checkbox" id="rp-checkins" checked> Check ins</label>
     <label class="check-line"><input type="checkbox" id="rp-photos" checked> Progress photos</label>
     <label class="field">Type RESET to continue<input id="rp-word" autocapitalize="characters" placeholder="RESET"></label>
-    <button class="btn" data-act="go" style="background:#FBBF24;color:#2b2000">Clear selected</button>
+    <button class="btn" data-act="go" style="background:var(--warn);color:var(--on-warn)">Clear selected</button>
     <button class="btn secondary" data-act="cancel">Cancel</button>`);
   root.addEventListener('click', async (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
@@ -6189,7 +6291,7 @@ return { render, bannerHtml, markSeen, load };
 __m['js/app.js'] = (function () {
 // Router, tab bar and boot.
 const { openDB, getSetting, dateStr } = __m['js/db.js'];
-const { esc, applyFont } = __m['js/ui.js'];
+const { esc, applyFont, applyTheme, applyTextSize } = __m['js/ui.js'];
 const { seedIfEmpty, migratePlan } = __m['js/seed.js'];
 const { ensureWeekTargets } = __m['js/targets.js'];
 const today = __m['js/screens/today.js'];
@@ -6267,6 +6369,8 @@ async function boot() {
   try {
     await openDB();
     applyFont(await getSetting('font', 'system'));
+    applyTheme(await getSetting('theme', 'navy'));
+    applyTextSize(await getSetting('textSize', 100));
     await seedIfEmpty();
     await migratePlan();
     await ensureWeekTargets();
