@@ -623,26 +623,14 @@ const THEMES = [
     bg: '#000000', surface: '#0F0F11', raised: '#1C1C1F', border: '#2C2C31', accent: '#3B82F6', accent2: '#60A5FA',
     ok: '#34D399', warn: '#FBBF24', text: '#F2F2F7', muted: '#8E8E93', onAccent: '#FFFFFF', onOk: '#05261B', onWarn: '#2B2000',
     macroC: '#6E6E78', macroF: '#44444C' },
-  { id: 'slate', label: 'Slate', scheme: 'dark',
-    bg: '#111317', surface: '#1A1D23', raised: '#242830', border: '#343944', accent: '#4F8CF0', accent2: '#7AA7F5',
-    ok: '#34D399', warn: '#FBBF24', text: '#ECEEF2', muted: '#9AA1AE', onAccent: '#FFFFFF', onOk: '#05261B', onWarn: '#2B2000',
-    macroC: '#76808F', macroF: '#4A515E' },
   { id: 'grape', label: 'Grape', scheme: 'dark',
     bg: '#120E1F', surface: '#1B1530', raised: '#251D40', border: '#372B5E', accent: '#8B5CF6', accent2: '#A78BFA',
     ok: '#34D399', warn: '#FBBF24', text: '#EEE9FB', muted: '#A397C2', onAccent: '#FFFFFF', onOk: '#05261B', onWarn: '#2B2000',
     macroC: '#7C6FA8', macroF: '#4B3F7A' },
   { id: 'rose', label: 'Rose', scheme: 'dark',
-    bg: '#1A0B12', surface: '#2A121D', raised: '#3D1A2A', border: '#4D2236', accent: '#FB7185', accent2: '#FDA4AF',
-    ok: '#34D399', warn: '#FBBF24', text: '#FBE9F0', muted: '#C79AAE', onAccent: '#200710', onOk: '#05261B', onWarn: '#2B2000',
-    macroC: '#B5728C', macroF: '#6E3650' },
-  { id: 'berry', label: 'Berry', scheme: 'dark',
-    bg: '#14060F', surface: '#220B1A', raised: '#331126', border: '#4A1838', accent: '#EC4899', accent2: '#F472B6',
-    ok: '#34D399', warn: '#FBBF24', text: '#FCE7F3', muted: '#C98DB0', onAccent: '#FFFFFF', onOk: '#05261B', onWarn: '#2B2000',
+    bg: '#16070F', surface: '#240C1A', raised: '#341226', border: '#4C1A38', accent: '#EC4899', accent2: '#F9A8D4',
+    ok: '#34D399', warn: '#FBBF24', text: '#FCE7F3', muted: '#CF93B4', onAccent: '#FFFFFF', onOk: '#05261B', onWarn: '#2B2000',
     macroC: '#B0628F', macroF: '#6B2A52' },
-  { id: 'ember', label: 'Ember', scheme: 'dark',
-    bg: '#17110E', surface: '#221915', raised: '#2E221C', border: '#473429', accent: '#EA580C', accent2: '#FB923C',
-    ok: '#34D399', warn: '#F87171', text: '#F7EEE8', muted: '#B39E90', onAccent: '#FFFFFF', onOk: '#05261B', onWarn: '#3B0A0A',
-    macroC: '#A8806B', macroF: '#6B4A3A' },
   { id: 'forest', label: 'Forest', scheme: 'dark',
     bg: '#07140E', surface: '#0E2018', raised: '#16301F', border: '#1D3D2D', accent: '#34D399', accent2: '#6EE7B7',
     ok: '#A3E635', warn: '#FBBF24', text: '#E6F4EA', muted: '#9BB8A6', onAccent: '#04140C', onOk: '#1A2E05', onWarn: '#2B2000',
@@ -659,21 +647,16 @@ const THEMES = [
     bg: '#FDF2F6', surface: '#FFFFFF', raised: '#FBE4EE', border: '#F3C9DA', accent: '#DB2777', accent2: '#BE185D',
     ok: '#047857', warn: '#B45309', text: '#2A0F1C', muted: '#85566B', onAccent: '#FFFFFF', onOk: '#FFFFFF', onWarn: '#FFFFFF',
     macroC: '#E7A3BF', macroF: '#F5D0DF' },
-  { id: 'paper', label: 'Paper', scheme: 'light',
-    bg: '#F6F1E7', surface: '#FFFDF8', raised: '#EFE7D4', border: '#E2D8C3', accent: '#B45309', accent2: '#92400E',
-    ok: '#047857', warn: '#DC2626', text: '#2A2418', muted: '#7A6F58', onAccent: '#FFFFFF', onOk: '#FFFFFF', onWarn: '#FFFFFF',
-    macroC: '#C8A97A', macroF: '#E2D2B0' },
-  { id: 'mint', label: 'Mint', scheme: 'light',
-    bg: '#EAF7F1', surface: '#FFFFFF', raised: '#DCF1E7', border: '#C5E6D6', accent: '#059669', accent2: '#047857',
-    ok: '#4D7C0F', warn: '#B45309', text: '#0F2A1F', muted: '#567A68', onAccent: '#FFFFFF', onOk: '#FFFFFF', onWarn: '#FFFFFF',
-    macroC: '#7CC4A2', macroF: '#BDE3D0' },
 ];
 // Auto follows the phone: Navy when the phone is in dark mode, Light when it is in light mode.
 const AUTO_THEME = { id: 'auto', label: 'Auto', dark: 'navy', light: 'light' };
 const phoneIsLight = () => { try { return matchMedia('(prefers-color-scheme: light)').matches; } catch { return false; } };
 const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ');
 let chosenTheme = 'navy';
+// Themes that were removed. Anyone who picked one gets the closest one still in the list.
+const OLD_THEMES = { berry: 'rose', ember: 'rose', slate: 'midnight', paper: 'light', mint: 'light' };
 function applyTheme(id) {
+  if (OLD_THEMES[id]) id = OLD_THEMES[id];
   chosenTheme = id === 'auto' || THEMES.some((x) => x.id === id) ? id : 'navy';
   const realId = chosenTheme === 'auto' ? (phoneIsLight() ? AUTO_THEME.light : AUTO_THEME.dark) : chosenTheme;
   const t = THEMES.find((x) => x.id === realId);
@@ -690,6 +673,7 @@ function applyTheme(id) {
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', t.bg);
   try { localStorage.setItem('theme', chosenTheme); } catch { /* the saved setting still works */ }
+  return chosenTheme;
 }
 // When the phone switches between light and dark mode, Auto switches with it.
 try {
@@ -6337,7 +6321,7 @@ return { render, bannerHtml, markSeen, load };
 /* ===== js/app.js ===== */
 __m['js/app.js'] = (function () {
 // Router, tab bar and boot.
-const { openDB, getSetting, dateStr } = __m['js/db.js'];
+const { openDB, getSetting, setSetting, dateStr } = __m['js/db.js'];
 const { esc, applyFont, applyTheme, applyTextSize } = __m['js/ui.js'];
 const { seedIfEmpty, migratePlan } = __m['js/seed.js'];
 const { ensureWeekTargets } = __m['js/targets.js'];
@@ -6416,7 +6400,9 @@ async function boot() {
   try {
     await openDB();
     applyFont(await getSetting('font', 'system'));
-    applyTheme(await getSetting('theme', 'navy'));
+    const savedTheme = await getSetting('theme', 'navy');
+    const usedTheme = applyTheme(savedTheme);
+    if (usedTheme !== savedTheme) await setSetting('theme', usedTheme);
     applyTextSize(await getSetting('textSize', 100));
     await seedIfEmpty();
     await migratePlan();

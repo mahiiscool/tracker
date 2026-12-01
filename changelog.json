@@ -2,6 +2,16 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v35",
+      "date": "2026-12-01",
+      "title": "Pinker Rose, fewer themes",
+      "items": [
+        { "type": "change", "text": "Rose is now a real dark pink. Dark background with a pink tint and hot pink buttons." },
+        { "type": "change", "text": "The theme list is shorter: Auto, Navy, Midnight, Grape, Rose, Forest, Ocean, Light and Blush." },
+        { "type": "change", "text": "If you had Berry, Ember, Slate, Paper or Mint picked, the app moves you to the closest one that is left." }
+      ]
+    },
+    {
       "version": "v34",
       "date": "2026-12-01",
       "title": "Berry theme",
