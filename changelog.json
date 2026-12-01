@@ -2,6 +2,21 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v39",
+      "date": "2026-12-01",
+      "title": "Meal builder and report card fixes",
+      "items": [
+        { "type": "fix", "text": "A meal you were building got lost if you left it and later tapped Build a meal. Food now shows Meal in progress, with Continue and Discard." },
+        { "type": "fix", "text": "Tapping the question mark while building a meal and then Back went to Food instead of your meal. Back on help now returns to the screen you came from." },
+        { "type": "fix", "text": "A meal started late at night and finished after midnight was added to yesterday. It now goes to the new day." },
+        { "type": "fix", "text": "Tapping Add to today twice quickly could log the meal twice. Now it only logs once." },
+        { "type": "change", "text": "If a meal needs a name to be saved, it now says so instead of only shaking." },
+        { "type": "fix", "text": "Opening the report card for the week still running made Sunday's report card skip showing on Today. Now it still shows." },
+        { "type": "fix", "text": "Midweek, the report card counted workouts you had not reached yet as missed. Now it only counts planned days so far." },
+        { "type": "change", "text": "The cooked bottom round in the food list now says braised, since that is how USDA measured it." }
+      ]
+    },
+    {
       "version": "v38",
       "date": "2026-12-01",
       "title": "Build meals, report card and help",

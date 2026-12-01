@@ -5053,7 +5053,7 @@ const fmtQ = (v) => String(Math.round((v || 0) * 100) / 100);
 // defUnit: what a new line starts with. Plain weighed foods start at 100 g.
 const BUILTIN = [
   { id: 'beef-bottom-round-raw', group: 'Meat and fish', name: 'Beef bottom round steak, raw', kcal: 149, protein: 22.7, carbs: 0, fat: 5.8 },
-  { id: 'beef-bottom-round-cooked', group: 'Meat and fish', name: 'Beef bottom round steak, cooked', kcal: 223, protein: 33.6, carbs: 0, fat: 8.9 },
+  { id: 'beef-bottom-round-cooked', group: 'Meat and fish', name: 'Beef bottom round steak, cooked (braised)', kcal: 223, protein: 33.6, carbs: 0, fat: 8.9 },
   { id: 'chicken-breast-raw', group: 'Meat and fish', name: 'Chicken breast, raw', kcal: 120, protein: 22.5, carbs: 0, fat: 2.6 },
   { id: 'chicken-breast-cooked', group: 'Meat and fish', name: 'Chicken breast, cooked', kcal: 165, protein: 31.0, carbs: 0, fat: 3.6 },
   { id: 'ground-beef-80-raw', group: 'Meat and fish', name: 'Ground beef 80/20, raw', kcal: 254, protein: 17.2, carbs: 0, fat: 20.0 },
@@ -5298,12 +5298,19 @@ const DRAFT = 'mealDraft';
 function saveDraft() { try { localStorage.setItem(DRAFT, JSON.stringify(bm)); } catch { /* ignore */ } }
 function loadDraft() { try { return JSON.parse(localStorage.getItem(DRAFT) || 'null'); } catch { return null; } }
 function clearDraft() { bm = null; try { localStorage.removeItem(DRAFT); } catch { /* ignore */ } }
+// A meal you started and left without adding or cancelling.
+function pendingDraft() {
+  const d = bm || loadDraft();
+  return d && (d.items || []).length ? d : null;
+}
+function resumeBuilder() { location.hash = '#/food/build'; }
 
 // Open the builder. meal: a saved meal to log or change, or null for a new one. date: which day to log to.
 function openBuilder({ meal = null, date = dateStr() } = {}) {
+  const base = dateStr();
   bm = meal
-    ? { mealId: meal.id, name: meal.name, items: JSON.parse(JSON.stringify(meal.items || [])), date }
-    : { mealId: null, name: '', items: [], date };
+    ? { mealId: meal.id, name: meal.name, items: JSON.parse(JSON.stringify(meal.items || [])), date, base }
+    : { mealId: null, name: '', items: [], date, base };
   saveDraft();
   location.hash = '#/food/build';
 }
@@ -5345,9 +5352,11 @@ async function refreshItems(items) {
 
 async function renderBuilder(el, judgeBox) {
   if (!bm) bm = loadDraft();
-  if (!bm) bm = { mealId: null, name: '', items: [], date: dateStr() };
+  if (!bm) bm = { mealId: null, name: '', items: [], date: dateStr(), base: dateStr() };
   await refreshItems(bm.items);
   const today = dateStr();
+  // Started on "today" and it is now a new day: log to the new today, not yesterday.
+  if (bm.date === bm.base && bm.base !== today) { bm.date = today; bm.base = today; saveDraft(); }
   const date = bm.date || today;
   const target = await targetFor(date);
   const savedMeal = bm.mealId ? await get('meals', bm.mealId) : null;
@@ -5395,7 +5404,11 @@ async function renderBuilder(el, judgeBox) {
 
   // Typing an amount updates that line and the total without redrawing, so the keyboard stays up.
   el.oninput = (e) => {
-    if (e.target.id === 'mb-name') { bm.name = e.target.value; saveDraft(); return; }
+    if (e.target.id === 'mb-name') {
+      bm.name = e.target.value; saveDraft();
+      const h = el.querySelector('#mb-namehint'); if (h && bm.name.trim()) h.remove();
+      return;
+    }
     if (!e.target.classList.contains('ingqty')) return;
     const i = Number(e.target.dataset.i);
     const it = bm.items[i];
@@ -5447,6 +5460,9 @@ async function renderBuilder(el, judgeBox) {
   const needName = () => {
     const inp = el.querySelector('#mb-name');
     inp.classList.remove('shake'); void inp.offsetWidth; inp.classList.add('shake');
+    if (!el.querySelector('#mb-namehint')) {
+      inp.insertAdjacentHTML('afterend', `<div id="mb-namehint" class="small" style="color:var(--warn);margin-top:6px">Give it a name to save it${bm.mealId ? '' : ', or untick Also save as a meal'}.</div>`);
+    }
     inp.focus();
   };
   const needItems = () => {
@@ -5454,10 +5470,17 @@ async function renderBuilder(el, judgeBox) {
     b.classList.remove('shake'); void b.offsetWidth; b.classList.add('shake');
   };
 
+  let busy = false;
   el.onclick = async (e) => {
     const b = e.target.closest('[data-act]');
     if (!b) return;
     const act = b.dataset.act;
+    if (busy) return;
+    if (['log', 'saveonly', 'update'].includes(act)) {
+      busy = true;
+      try { await saveAct(act); } finally { busy = false; }
+      return;
+    }
     if (act === 'add') {
       return openFoodPicker((f) => {
         bm.items.push(newItem(f));
@@ -5474,6 +5497,9 @@ async function renderBuilder(el, judgeBox) {
       return openTypedForm(bm.items[i], (item) => { bm.items[i] = item; saveDraft(); drawItems(); });
     }
     if (act === 'cancel') { clearDraft(); location.hash = '#/food'; return; }
+    if (act === 'delmeal') return delMeal();
+  };
+  async function saveAct(act) {
     if (act === 'log') {
       if (!meaningful()) return needItems();
       const alsoSave = !bm.mealId && el.querySelector('#mb-save') && el.querySelector('#mb-save').checked;
@@ -5493,9 +5519,10 @@ async function renderBuilder(el, judgeBox) {
       await put('meals', await mealRow());
       clearDraft();
       location.hash = '#/food';
-      return;
     }
-    if (act === 'delmeal') {
+  }
+  async function delMeal() {
+    {
       const { root, close } = openSheet(`
         <h2>Delete ${esc(mealName() || 'this meal')}?</h2>
         <div class="muted small">Only the saved meal goes. Anything you already logged stays in your days.</div>
@@ -5512,7 +5539,7 @@ async function renderBuilder(el, judgeBox) {
         }
       });
     }
-  };
+  }
 }
 
 /* ---------------- My foods screen ---------------- */
@@ -5541,13 +5568,13 @@ async function renderFoods(el) {
   };
 }
 
-return { BUILTIN, unitsOf, macrosOf, sumItems, partsOf, newItem, userToFood, refreshItems, openBuilder, renderBuilder, renderFoods, openFoodForm };
+return { BUILTIN, unitsOf, macrosOf, sumItems, partsOf, newItem, userToFood, refreshItems, openBuilder, pendingDraft, resumeBuilder, clearDraft, renderBuilder, renderFoods, openFoodForm };
 })();
 
 /* ===== js/extras.js ===== */
 __m['js/extras.js'] = (function () {
 // Extras you can turn on in Settings, the help guide, and the data and privacy page.
-const { getAll, getAllByIndex, getSetting, setSetting, dateStr, weekStart, parseDate } = __m['js/db.js'];
+const { getAll, getAllByIndex, getSetting, setSetting, dateStr, weekStart, parseDate, dayKey } = __m['js/db.js'];
 const { getDays } = __m['js/seed.js'];
 const { dailyWeights, avgWindow, targetFor } = __m['js/stats.js'];
 const { esc, addDays, fmtLong } = __m['js/ui.js'];
@@ -5581,7 +5608,10 @@ async function weekReport(ws) {
   const nDays = dates.length || 1;
 
   // Workouts
-  const planned = (await getDays()).length;
+  const planDays = await getDays();
+  const planned = planDays.length;
+  const keysSoFar = new Set(dates.map((x) => dayKey(parseDate(x))));
+  const plannedSoFar = planDays.filter((d) => keysSoFar.has(d.key)).length;
   const sessions = (await getAll('sessions')).filter((s) => !s.imported && s.date >= ws && s.date <= we);
   let done = 0; let minis = 0; let skips = 0; let setsDone = 0;
   for (const s of sessions) {
@@ -5624,15 +5654,14 @@ async function weekReport(ws) {
 
   // Grade out of 100. Workouts 40, protein 30, food logging 15, weigh ins 15.
   // A mini workout counts as half a day. Days not reached yet in a running week do not count against you.
-  const plannedSoFar = we <= today ? planned : Math.max(1, Math.round((planned * nDays) / 7));
-  const wPart = planned ? Math.min(1, (done + minis * 0.5) / plannedSoFar) : 1;
+  const wPart = plannedSoFar ? Math.min(1, (done + minis * 0.5) / plannedSoFar) : 1;
   const score = Math.round(wPart * 40 + (proteinDays / nDays) * 30 + (foodDays / nDays) * 15 + (Math.min(weighDays, nDays) / nDays) * 15);
   const grade = score >= 90 ? 'A' : score >= 80 ? 'B' : score >= 70 ? 'C' : score >= 60 ? 'D' : 'F';
 
   // Plain notes: what went well and what to work on.
   const good = []; const work = [];
-  if (planned && done >= planned) good.push('Every planned workout done.');
-  else if (planned) work.push(`${done} of ${planned} workouts done${skips ? `, ${skips} skipped` : ''}.`);
+  if (plannedSoFar && done >= plannedSoFar) good.push(plannedSoFar === planned ? 'Every planned workout done.' : 'Every workout so far done.');
+  else if (plannedSoFar) work.push(`${done} of ${plannedSoFar} workouts done${skips ? `, ${skips} skipped` : ''}.`);
   if (proteinDays >= Math.ceil(nDays * 0.8)) good.push(`Protein goal hit on ${proteinDays} of ${nDays} days.`);
   else work.push(`Protein goal hit on ${proteinDays} of ${nDays} days. Add a protein food to the meal you skip it at.`);
   if (foodDays < nDays) work.push(`Food logged on ${foodDays} of ${nDays} days. Days you do not log cannot count.`);
@@ -5671,9 +5700,11 @@ async function renderReport(el, arg) {
   const thisWeek = weekStart(parseDate(today));
   const ws = /^\d{4}-\d{2}-\d{2}$/.test(arg || '') ? weekStart(parseDate(arg)) : defaultWeek(today);
   const r = await weekReport(ws);
-  if (ws > (await getSetting('reportSeen', ''))) await setSetting('reportSeen', ws);
+  // Looking at the week still running (midweek) must not hide Sunday's card.
+  if (ws <= defaultWeek(today) && ws > (await getSetting('reportSeen', ''))) await setSetting('reportSeen', ws);
   const gcol = r.grade === 'A' || r.grade === 'B' ? 'var(--ok)' : r.grade === 'C' ? 'var(--accent)' : 'var(--warn)';
-  const ch = r.change === null ? 'Not enough weigh ins' : `${r.change > 0 ? 'Up' : r.change < 0 ? 'Down' : 'No change,'} ${Math.abs(r.change).toFixed(1)} lb`;
+  const ch = r.change === null ? 'Not enough weigh ins'
+    : Math.abs(r.change) < 0.05 ? 'No change' : `${r.change > 0 ? 'Up' : 'Down'} ${Math.abs(r.change).toFixed(1)} lb`;
 
   el.innerHTML = `
     <a class="back" href="#/today">Today</a>
@@ -5763,13 +5794,16 @@ const HELP = [
     <p>Back up often. Your data only lives on this phone, so the backup file is your only copy if the phone is lost. Import backup file brings a backup back.</p>`],
 ];
 
-// Where Back goes from each help topic.
+// The screen you were on before opening help, so Back returns there (even the meal builder).
+let cameFrom = '';
+function setFrom(hash) { cameFrom = hash; }
+// Where Back goes from each help topic if there is nowhere to return to.
 const HELP_BACK = { start: 'today', goal: 'goal', today: 'today', workout: 'workout', food: 'food', meals: 'food', weight: 'weight', progress: 'progress', extras: 'settings', settings: 'settings' };
 
 async function renderHelp(el, arg) {
   const open = HELP.some(([k]) => k === arg) ? arg : 'start';
   el.innerHTML = `
-    <a class="back" href="#/${HELP_BACK[open] || 'today'}">Back</a>
+    <a class="back" href="${esc(cameFrom || `#/${HELP_BACK[open] || 'today'}`)}">Back</a>
     <div class="header"><h1>Help</h1></div>
     <p class="sub">Tap a topic to open it.</p>
     ${HELP.map(([k, t, body]) => `<details class="card help" id="help-${k}" ${k === open ? 'open' : ''}><summary>${esc(t)}</summary><div class="helpbody">${body}</div></details>`).join('')}
@@ -5785,7 +5819,7 @@ async function renderHelp(el, arg) {
 
 async function renderPrivacy(el) {
   el.innerHTML = `
-    <a class="back" href="#/settings">Settings</a>
+    <a class="back" href="${esc(cameFrom || '#/settings')}">Back</a>
     <div class="header"><h1>Your data</h1>${help('start')}</div>
     <p class="sub">How this app keeps what you log, in plain words.</p>
     <div class="card helpbody">
@@ -5821,7 +5855,7 @@ async function renderPrivacy(el) {
   el.onclick = null;
 }
 
-return { EXTRAS, extraOn, renderReport, todayCardHtml, weekReport, defaultWeek, renderHelp, renderPrivacy, HELP };
+return { EXTRAS, extraOn, setFrom, renderReport, todayCardHtml, weekReport, defaultWeek, renderHelp, renderPrivacy, HELP };
 })();
 
 /* ===== js/screens/food.js ===== */
@@ -5891,6 +5925,7 @@ async function render(el, arg) {
   const lw = autoProtein && !(await getSetting('goalPlan', null)) ? await latestWeight(date) : null;
   const entries = (await getAllByIndex('foodEntries', 'date', date)).sort((a, b) => (a.time || '').localeCompare(b.time || '') || a.id - b.id);
   const presets = (await getAll('foodPresets')).sort((a, b) => a.sortOrder - b.sortOrder);
+  const draft = MB.pendingDraft();
   const meals = (await getAll('meals')).sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name));
   const target = await targetFor(date);
   const tot = entries.reduce((a, e) => ({
@@ -5942,8 +5977,12 @@ async function render(el, arg) {
     <div class="card">
       <h3>Weigh and build</h3>
       <div class="small muted" style="line-height:1.45">Add up a meal you made. Weigh or count each part and the math is done for you.</div>
+      ${draft ? `<div class="banner" style="margin-top:10px">
+        <b>Meal in progress:</b> ${esc(draft.name || 'No name yet')}, ${draft.items.length} ${draft.items.length === 1 ? 'item' : 'items'}
+        <div class="grid2" style="margin-top:8px"><button class="chip" data-act="resume">Continue</button><button class="chip" data-act="discard">Discard</button></div>
+      </div>` : ''}
       <div class="grid2" style="margin-top:10px">
-        <button class="btn" data-act="build" style="margin:0">Build a meal</button>
+        <button class="btn" data-act="build" style="margin:0">${draft ? 'New meal' : 'Build a meal'}</button>
         <a class="btn secondary" href="#/food/foods" style="margin:0;text-decoration:none;text-align:center;line-height:52px">My foods</a>
       </div>
       ${meals.length ? `<h3 style="margin-top:16px">Saved meals</h3>
@@ -6061,6 +6100,8 @@ async function render(el, arg) {
     }
     if (act === 'newpreset') return editPreset(null, () => render(el));
     if (act === 'build') return MB.openBuilder({ date });
+    if (act === 'resume') return MB.resumeBuilder();
+    if (act === 'discard') { MB.clearDraft(); return render(el); }
     if (act === 'meal' || act === 'mealadd') {
       const m = meals.find((x) => x.id === Number(btn.dataset.id));
       if (!m) return render(el);
@@ -7259,7 +7300,14 @@ async function addWhatsNew(name) {
   });
 }
 
+let lastHash = '';
 async function route() {
+  // Help and the data page send Back to the screen you came from, not just the tab.
+  const prevHash = lastHash;
+  lastHash = location.hash;
+  const pname = (prevHash.replace('#/', '').split('?')[0].split('/')[0]);
+  const nname = (location.hash.replace('#/', '').split('?')[0].split('/')[0]);
+  if ((nname === 'help' || nname === 'privacy') && pname !== 'help' && pname !== 'privacy') EX.setFrom(prevHash);
   const home = await getSetting('startScreen', 'goal');
   let [name, arg] = (location.hash.replace('#/', '') || home).split('?')[0].split('/');
   if (await getSetting('needsSetup', false)) name = 'setup';
