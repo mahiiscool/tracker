@@ -2,6 +2,16 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v33",
+      "date": "2026-12-01",
+      "title": "More themes, including pink",
+      "items": [
+        { "type": "new", "text": "Seven more themes in Settings, Theme. Rose is dark pink like the money app. Blush is light pink. Forest, Ocean, Paper and Mint match the money app too." },
+        { "type": "new", "text": "Auto follows your phone. It uses Navy when the phone is in dark mode and Light in light mode, and switches by itself when the phone does." },
+        { "type": "fix", "text": "The Progress charts said green bars met the goal, which was confusing on green themes. Now a small square shows the exact color to look for." }
+      ]
+    },
+    {
       "version": "v32",
       "date": "2026-11-30",
       "title": "Themes and text size",

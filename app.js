@@ -631,18 +631,48 @@ const THEMES = [
     bg: '#120E1F', surface: '#1B1530', raised: '#251D40', border: '#372B5E', accent: '#8B5CF6', accent2: '#A78BFA',
     ok: '#34D399', warn: '#FBBF24', text: '#EEE9FB', muted: '#A397C2', onAccent: '#FFFFFF', onOk: '#05261B', onWarn: '#2B2000',
     macroC: '#7C6FA8', macroF: '#4B3F7A' },
+  { id: 'rose', label: 'Rose', scheme: 'dark',
+    bg: '#1A0B12', surface: '#2A121D', raised: '#3D1A2A', border: '#4D2236', accent: '#FB7185', accent2: '#FDA4AF',
+    ok: '#34D399', warn: '#FBBF24', text: '#FBE9F0', muted: '#C79AAE', onAccent: '#200710', onOk: '#05261B', onWarn: '#2B2000',
+    macroC: '#B5728C', macroF: '#6E3650' },
   { id: 'ember', label: 'Ember', scheme: 'dark',
     bg: '#17110E', surface: '#221915', raised: '#2E221C', border: '#473429', accent: '#EA580C', accent2: '#FB923C',
     ok: '#34D399', warn: '#F87171', text: '#F7EEE8', muted: '#B39E90', onAccent: '#FFFFFF', onOk: '#05261B', onWarn: '#3B0A0A',
     macroC: '#A8806B', macroF: '#6B4A3A' },
+  { id: 'forest', label: 'Forest', scheme: 'dark',
+    bg: '#07140E', surface: '#0E2018', raised: '#16301F', border: '#1D3D2D', accent: '#34D399', accent2: '#6EE7B7',
+    ok: '#A3E635', warn: '#FBBF24', text: '#E6F4EA', muted: '#9BB8A6', onAccent: '#04140C', onOk: '#1A2E05', onWarn: '#2B2000',
+    macroC: '#5E9C7E', macroF: '#2E5A44' },
+  { id: 'ocean', label: 'Ocean', scheme: 'dark',
+    bg: '#06141A', surface: '#0C222C', raised: '#123340', border: '#17404E', accent: '#22D3EE', accent2: '#67E8F9',
+    ok: '#34D399', warn: '#FBBF24', text: '#E4F4F8', muted: '#92B8C4', onAccent: '#031319', onOk: '#05261B', onWarn: '#2B2000',
+    macroC: '#5A9FB0', macroF: '#2A5866' },
   { id: 'light', label: 'Light', scheme: 'light',
     bg: '#F2F4F8', surface: '#FFFFFF', raised: '#E9EDF4', border: '#D3DAE6', accent: '#2563EB', accent2: '#1D4ED8',
     ok: '#047857', warn: '#B45309', text: '#0F172A', muted: '#5B6478', onAccent: '#FFFFFF', onOk: '#FFFFFF', onWarn: '#FFFFFF',
     macroC: '#94A3B8', macroF: '#CBD5E1' },
+  { id: 'blush', label: 'Blush', scheme: 'light',
+    bg: '#FDF2F6', surface: '#FFFFFF', raised: '#FBE4EE', border: '#F3C9DA', accent: '#DB2777', accent2: '#BE185D',
+    ok: '#047857', warn: '#B45309', text: '#2A0F1C', muted: '#85566B', onAccent: '#FFFFFF', onOk: '#FFFFFF', onWarn: '#FFFFFF',
+    macroC: '#E7A3BF', macroF: '#F5D0DF' },
+  { id: 'paper', label: 'Paper', scheme: 'light',
+    bg: '#F6F1E7', surface: '#FFFDF8', raised: '#EFE7D4', border: '#E2D8C3', accent: '#B45309', accent2: '#92400E',
+    ok: '#047857', warn: '#DC2626', text: '#2A2418', muted: '#7A6F58', onAccent: '#FFFFFF', onOk: '#FFFFFF', onWarn: '#FFFFFF',
+    macroC: '#C8A97A', macroF: '#E2D2B0' },
+  { id: 'mint', label: 'Mint', scheme: 'light',
+    bg: '#EAF7F1', surface: '#FFFFFF', raised: '#DCF1E7', border: '#C5E6D6', accent: '#059669', accent2: '#047857',
+    ok: '#4D7C0F', warn: '#B45309', text: '#0F2A1F', muted: '#567A68', onAccent: '#FFFFFF', onOk: '#FFFFFF', onWarn: '#FFFFFF',
+    macroC: '#7CC4A2', macroF: '#BDE3D0' },
 ];
+// Auto follows the phone: Navy when the phone is in dark mode, Light when it is in light mode.
+const AUTO_THEME = { id: 'auto', label: 'Auto', dark: 'navy', light: 'light' };
+const phoneIsLight = () => { try { return matchMedia('(prefers-color-scheme: light)').matches; } catch { return false; } };
 const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ');
+let chosenTheme = 'navy';
 function applyTheme(id) {
-  const t = THEMES.find((x) => x.id === id) || THEMES[0];
+  chosenTheme = id === 'auto' || THEMES.some((x) => x.id === id) ? id : 'navy';
+  const realId = chosenTheme === 'auto' ? (phoneIsLight() ? AUTO_THEME.light : AUTO_THEME.dark) : chosenTheme;
+  const t = THEMES.find((x) => x.id === realId);
   const s = document.documentElement.style;
   const vars = {
     bg: t.bg, surface: t.surface, raised: t.raised, border: t.border, accent: t.accent, 'accent-2': t.accent2,
@@ -655,8 +685,12 @@ function applyTheme(id) {
   s.colorScheme = t.scheme;
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', t.bg);
-  try { localStorage.setItem('theme', t.id); } catch { /* the saved setting still works */ }
+  try { localStorage.setItem('theme', chosenTheme); } catch { /* the saved setting still works */ }
 }
+// When the phone switches between light and dark mode, Auto switches with it.
+try {
+  matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (chosenTheme === 'auto') applyTheme('auto'); });
+} catch { /* older phones: Auto still picks the right one each time the app opens */ }
 
 // Text size as a percent of normal. Inputs never go below 16px, or iPhone zooms in when you tap them.
 const TEXT_MIN = 70;
@@ -673,7 +707,7 @@ try {
 } catch { /* ignore */ }
 
 return { esc, fmtW, fmtDate, addDays, openSheet, CHECK, dayNum, diffDays, mean, r1, nowTime, fmtLong, FONTS, applyFont,
-  THEMES, applyTheme, applyTextSize, TEXT_MIN, TEXT_MAX };
+  THEMES, AUTO_THEME, applyTheme, applyTextSize, TEXT_MIN, TEXT_MAX };
 })();
 
 /* ===== js/body.js ===== */
@@ -5532,7 +5566,7 @@ async function liftsHtml() {
           { type: 'bars', color: COLORS.blue, points: bars },
           ...(goalPts.length ? [{ type: 'steps', color: COLORS.ok, name: 'Goal', points: goalPts }] : []),
         ], fmt: (v) => v.toFixed(0), empty: 'Log a session to see weekly reps.' })}
-        <div class="small muted">Green bars met the goal.</div>
+        <div class="small muted"><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--ok);vertical-align:-1px;margin-right:6px"></i>Bars in this color met the goal.</div>
       </div>
       <div class="card"><h3>${assisted ? 'Assist per week (lower is better)' : 'Working weight per week'}</h3>
         ${chartSvg({ height: 150, xTicks: ticks, invert: assisted, series: [{ type: 'line', color: COLORS.light, points: wPts }], fmt: autoFmt, empty: 'No weighted sets yet.' })}
@@ -5668,7 +5702,7 @@ async function foodHtml() {
     </div>
     <div class="card"><h3>Protein per day</h3>
       ${chartSvg({ height: 170, xTicks: ticks, series: [{ type: 'bars', color: COLORS.blue, points: proBars }, { type: 'steps', color: COLORS.ok, name: 'Target', points: proGoal }], fmt: (v) => v.toFixed(0), empty: 'Log food to see protein.' })}
-      <div class="small muted">Green bars hit the protein target.</div>
+      <div class="small muted"><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--ok);vertical-align:-1px;margin-right:6px"></i>Bars in this color hit the protein target.</div>
     </div>`;
 }
 
@@ -5684,7 +5718,7 @@ const { GOALS, ACTIVITY, suggestTargets } = __m['js/goals.js'];
 const { dailyWeights } = __m['js/stats.js'];
 const { friendSetupSheet } = __m['js/screens/setup.js'];
 const { steadyWeight, latestWeight } = __m['js/autotargets.js'];
-const { esc, fmtW, openSheet, FONTS, applyFont, THEMES, applyTheme, applyTextSize, TEXT_MIN, TEXT_MAX } = __m['js/ui.js'];
+const { esc, fmtW, openSheet, FONTS, applyFont, THEMES, AUTO_THEME, applyTheme, applyTextSize, TEXT_MIN, TEXT_MAX } = __m['js/ui.js'];
 const { openMiniPicker, miniSlots } = __m['js/skip.js'];
 const { openAddExercise, openEditSlot } = __m['js/plan.js'];
 const { targetFor } = __m['js/stats.js'];
@@ -5820,8 +5854,17 @@ async function render(el) {
 
     <div class="card">
       <h3>Theme</h3>
-      <div class="small muted" style="line-height:1.45">Pick the colors for the whole app. Each button shows its own colors.</div>
+      <div class="small muted" style="line-height:1.45">Pick the colors for the whole app. Each button shows its own colors. Auto follows your phone's light or dark mode.</div>
       <div class="themes">
+        ${(() => {
+          const d = THEMES.find((x) => x.id === AUTO_THEME.dark);
+          const l = THEMES.find((x) => x.id === AUTO_THEME.light);
+          const on = themeId === 'auto';
+          return `<button class="themebtn ${on ? 'on' : ''}" data-act="theme" data-val="auto"
+            style="background:linear-gradient(135deg, ${d.surface} 50%, ${l.surface} 50%);color:${d.text};border-color:${on ? d.accent : d.border}">
+            <span class="sw"><i style="background:${d.accent}"></i><i style="background:${l.accent}"></i></span>
+            <span style="background:${d.surface};padding:0 6px;border-radius:6px">${AUTO_THEME.label}</span></button>`;
+        })()}
         ${THEMES.map((t) => `<button class="themebtn ${t.id === themeId ? 'on' : ''}" data-act="theme" data-val="${t.id}"
           style="background:${t.surface};color:${t.text};border-color:${t.id === themeId ? t.accent : t.border}">
           <span class="sw"><i style="background:${t.accent}"></i><i style="background:${t.ok}"></i><i style="background:${t.warn}"></i></span>
