@@ -3,6 +3,49 @@
 "use strict";
 const __m = {};
 
+/* ===== js/errlog.js ===== */
+__m['js/errlog.js'] = (function () {
+// Problem log. Anything that goes wrong is saved here (last 30), so it can be copied from
+// Settings and sent over. It lives in localStorage so it still works if the database has a problem.
+const KEY = 'errorLog';
+function read() { try { return JSON.parse(localStorage.getItem(KEY) || '[]'); } catch { return []; } }
+function logError(where, err) {
+  try {
+    const e = err || {};
+    const row = {
+      at: new Date().toISOString(),
+      where: String(where || 'app'),
+      screen: location.hash || '#/',
+      msg: String(e.message || e).slice(0, 300),
+      stack: String(e.stack || '').split('\n').slice(0, 4).join('\n').slice(0, 600),
+    };
+    const list = read();
+    // The same problem over and over only counts once a minute.
+    const last = list[list.length - 1];
+    if (last && last.msg === row.msg && last.where === row.where && Date.parse(row.at) - Date.parse(last.at) < 60000) return;
+    list.push(row);
+    localStorage.setItem(KEY, JSON.stringify(list.slice(-30)));
+  } catch { /* never let logging break the app */ }
+  console.error(where, err);
+}
+function clearLog() { try { localStorage.removeItem(KEY); } catch { /* ignore */ } }
+function logText() {
+  return read().map((r) => `${r.at} ${r.screen} [${r.where}] ${r.msg}${r.stack ? `\n${r.stack}` : ''}`).join('\n\n');
+}
+// Runs one piece of a screen. If it fails, the problem is logged and that piece is left out,
+// so the rest of the screen still works.
+async function safe(where, fn, fallback = '') {
+  try {
+    // Lets the automatic tests break one piece on purpose and check the rest still works.
+    if (window.__trackerFail === where) throw new Error(`Test failure in ${where}`);
+    return await fn();
+  } catch (err) { logError(where, err); return fallback; }
+}
+window.addEventListener('error', (e) => logError('page', e.error || e.message));
+window.addEventListener('unhandledrejection', (e) => logError('page', e.reason));
+return { logError, readLog: read, clearLog, logText, safe };
+})();
+
 /* ===== js/db.js ===== */
 __m['js/db.js'] = (function () {
 // Small IndexedDB wrapper. No library needed.
@@ -3505,6 +3548,7 @@ const { openSkipSheet } = __m['js/skip.js'];
 const GP = __m['js/goalplan.js'];
 const { measuredThisWeek } = __m['js/body.js'];
 const { refreshBadge } = __m['js/notify.js'];
+const { safe } = __m['js/errlog.js'];
 
 const GEAR = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>`;
 
@@ -3538,7 +3582,8 @@ async function render(el) {
   const weekLine = baseline ? 'Baseline week, log what you lift' : `Week goal ${goal} reps`;
 
   // Workout card
-  let workout;
+  let workout = '';
+  await safe('Today workout card', async () => {
   const info = dmap.get(key);
   if (info) {
     const n = allSlots.filter((s) => s.day === key).length;
@@ -3578,17 +3623,18 @@ async function render(el) {
         <a class="btn secondary" href="#/workout" style="text-decoration:none;text-align:center;line-height:52px">See this week</a>
       </div>`;
   }
+  });
 
   // Weigh in
-  const daily = await dailyWeights();
-  const weigh = weighInHtml(daily, today, await proteinNote(today));
+  const weigh = await safe('Today weigh in', async () => weighInHtml(await dailyWeights(), today, await proteinNote(today)));
 
   // Food summary
+  const food = await safe('Today food card', async () => {
   const entries = await getAllByIndex('foodEntries', 'date', today);
   const tgt = await targetFor(today);
   const kcal = entries.reduce((a, e) => a + (e.kcal || 0), 0);
   const pro = entries.reduce((a, e) => a + (e.protein || 0), 0);
-  const food = `
+  return `
     <a class="card linkcard" href="#/food">
       <h3>Food today</h3>
       <div class="stats" style="justify-content:flex-start;gap:28px;text-align:left">
@@ -3596,9 +3642,11 @@ async function render(el) {
         <div><b>${Math.round(pro)}</b><span>of ${tgt.protein} g protein</span></div>
       </div>
     </a>`;
+  });
 
   // Banners and prompts
   const banners = [];
+  await safe('Today targets banner', async () => {
   const auto = await getSetting('autoUndo', null);
   if (auto) {
     const parts = [];
@@ -3609,11 +3657,13 @@ async function render(el) {
       <button class="btn secondary" data-act="autook">Got it</button>
       <button class="btn secondary" data-act="autoundo" style="color:var(--warn)">Undo and stop following my weight</button></div>`);
   }
-  if (await backupDue()) {
+  });
+  if (await safe('Today backup banner', () => backupDue(), false)) {
     banners.push(`<div class="card"><h3>Backup</h3><div>It has been a week since your last backup.</div>
       <button class="btn secondary" data-act="backup">Back up now</button></div>`);
   }
   let checkCard = null;
+  await safe('Today check in', async () => {
   const st = await checkInStatus(today);
   const planOwnsCalories = !!(await GP.getPlan());
   if (st.due && !planOwnsCalories) {
@@ -3627,7 +3677,9 @@ async function render(el) {
         <button class="btn secondary" data-act="dismiss">${checkCard.options.length ? 'Dismiss' : 'Got it'}</button>
       </div>`);
   }
+  });
   const d = parseDate(today);
+  await safe('Today photo banner', async () => {
   if (d.getDate() <= 7) {
     const photos = await getAll('photos');
     if (!photos.some((p) => p.date.slice(0, 7) === today.slice(0, 7))) {
@@ -3636,10 +3688,12 @@ async function render(el) {
           <input type="file" id="photo" accept="image/*" capture="environment" hidden></label></div>`);
     }
   }
+  });
   // extras.js loads after this file, so look it up when Today draws.
-  const reportCard = await __m['js/extras.js'].todayCardHtml(today);
+  const reportCard = await safe('Today report card', () => __m['js/extras.js'].todayCardHtml(today));
   // Sunday reminder, shown at the very top until both waist and neck are logged this week.
   let sundayTop = '';
+  await safe('Today Sunday reminder', async () => {
   if (d.getDay() === 0) {
     const m = await measuredThisWeek(ws);
     if (!m.waist || !m.neck) {
@@ -3650,6 +3704,7 @@ async function render(el) {
         <b>It is Sunday.</b> ${msg}<div class="small" style="margin-top:6px;color:var(--ok);font-weight:600">Tap to log</div></a>`;
     }
   }
+  });
 
   el.innerHTML = `
     <div class="header">
@@ -3696,7 +3751,7 @@ async function render(el) {
       render(el);
     }
   };
-  refreshBadge();
+  safe('App icon badge', () => refreshBadge());
 }
 
 return { render };
@@ -5791,7 +5846,8 @@ const HELP = [
     <p>Sunday report card: a grade for your week. Workouts are worth 40, protein days 30, food logging 15 and weigh ins 15. It shows on Today on Sunday and Monday, and you can look back at any week.</p>`],
   ['settings', 'Settings', `
     <p>Theme, text size and font change how the app looks. Notifications, body fat, your goal and nutrition targets are here too.</p>
-    <p>Back up often. Your data only lives on this phone, so the backup file is your only copy if the phone is lost. Import backup file brings a backup back.</p>`],
+    <p>Back up often. Your data only lives on this phone, so the backup file is your only copy if the phone is lost. Import backup file brings a backup back.</p>
+    <p>Problem log: if part of the app ever fails, that part is left out so the rest keeps working, and the problem is saved here. Tap Copy log and paste it to Claude to get it fixed.</p>`],
 ];
 
 // The screen you were on before opening help, so Back returns there (even the meal builder).
@@ -5868,6 +5924,7 @@ const { getDays } = __m['js/seed.js'];
 const { maybeAutoAdjust, latestWeight } = __m['js/autotargets.js'];
 const { judgeFood, judgeDay } = __m['js/judge.js'];
 const MB = __m['js/meals.js'];
+const { safe } = __m['js/errlog.js'];
 
 let viewDate = null; // lets you log for another day when you forgot
 let viewBase = null; // the real "today" when viewDate was set, so a new day resets the view
@@ -5925,8 +5982,10 @@ async function render(el, arg) {
   const lw = autoProtein && !(await getSetting('goalPlan', null)) ? await latestWeight(date) : null;
   const entries = (await getAllByIndex('foodEntries', 'date', date)).sort((a, b) => (a.time || '').localeCompare(b.time || '') || a.id - b.id);
   const presets = (await getAll('foodPresets')).sort((a, b) => a.sortOrder - b.sortOrder);
-  const draft = MB.pendingDraft();
-  const meals = (await getAll('meals')).sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name));
+  const draft = await safe('Food meal in progress', () => MB.pendingDraft(), null);
+  const meals = await safe('Food saved meals', async () => (await getAll('meals'))
+    .filter((m) => m && Array.isArray(m.items))
+    .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || String(a.name).localeCompare(String(b.name))), []);
   const target = await targetFor(date);
   const tot = entries.reduce((a, e) => ({
     kcal: a.kcal + (e.kcal || 0), protein: a.protein + (e.protein || 0),
@@ -6631,6 +6690,7 @@ const { exportAll, countsOf, importAll, resetAll, resetProgress, csvOf, shareOrD
 const NT = __m['js/notify.js'];
 const { bodyProfile, fmtHeight, openBodySheet } = __m['js/body.js'];
 const EX = __m['js/extras.js'];
+const EL = __m['js/errlog.js'];
 
 // Notifications card. Shared with the quick setup.
 function notifyCardBody(perm, on) {
@@ -6729,6 +6789,7 @@ async function render(el) {
   }
 
   const miniNames = (await miniSlots(dayList[0] ? dayList[0].key : 'mon')).map((m) => m.name);
+  const problems = EL.readLog();
   const extrasOn = [];
   for (const x of EX.EXTRAS) extrasOn.push([x, await EX.extraOn(x.key)]);
   const seg = (name, val, label, cur) => `<button class="seg ${val === cur ? 'on' : ''}" data-act="${name}" data-val="${val}">${label}</button>`;
@@ -6754,6 +6815,15 @@ async function render(el) {
     <div class="grid2" style="margin-bottom:12px">
       <a class="card linkcard" href="#/help/start" style="margin:0"><h3 style="margin:0">Help</h3><div class="small muted" style="margin-top:4px">How the app works</div></a>
       <a class="card linkcard" href="#/privacy" style="margin:0"><h3 style="margin:0">Your data</h3><div class="small muted" style="margin-top:4px">Privacy and safety</div></a>
+    </div>
+
+    <div class="card" id="problems">
+      <h3>Problem log</h3>
+      ${problems.length ? `
+        <div class="small muted" style="line-height:1.45">${problems.length} ${problems.length === 1 ? 'problem' : 'problems'} saved. Copy them and paste them to Claude so the cause can be found.</div>
+        ${problems.slice(-3).reverse().map((r) => `<div class="row"><div><div class="name small">${esc(r.where)}</div><div class="meta">${esc(new Date(r.at).toLocaleString())}, ${esc(r.msg)}</div></div></div>`).join('')}
+        <div class="grid2"><button class="btn" data-act="copylog">Copy log</button><button class="btn secondary" data-act="clearlog">Clear</button></div>`
+      : '<div class="small muted" style="line-height:1.45">No problems saved. If a part of the app ever fails, it shows up here so you can copy it and send it over.</div>'}
     </div>
 
     <div class="card">
@@ -6910,6 +6980,13 @@ async function render(el) {
     if (!btn) return;
     const act = btn.dataset.act;
     const again = () => render(el);
+    if (act === 'copylog') {
+      const text = `Tracker problem log\n${navigator.userAgent}\n\n${EL.logText()}`;
+      try { await navigator.clipboard.writeText(text); btn.textContent = 'Copied'; }
+      catch { await shareOrDownload(`tracker-problems-${dateStr()}.txt`, text, 'text/plain'); }
+      return;
+    }
+    if (act === 'clearlog') { EL.clearLog(); return again(); }
     if (act === 'goal') { await setSetting('goal', btn.dataset.val); return again(); }
     if (act === 'recalc') return recalcSheet(again);
     if (act === 'font') { applyFont(btn.dataset.val); await setSetting('font', btn.dataset.val); return again(); }
@@ -7276,6 +7353,7 @@ const goal = __m['js/screens/goal.js'];
 const GP = __m['js/goalplan.js'];
 const changes = __m['js/changelog.js'];
 const EX = __m['js/extras.js'];
+const { logError } = __m['js/errlog.js'];
 const report = { render: EX.renderReport };
 const help = { render: EX.renderHelp };
 const privacy = { render: EX.renderPrivacy };
@@ -7325,15 +7403,18 @@ async function route() {
   app.oninput = null;
   app.ontouchstart = app.ontouchend = app.ontouchmove = app.ontouchcancel = app.oncontextmenu = null;
   renderedDay = dateStr();
-  try { await GP.applyPlanTargets(); } catch (e) { console.warn('plan targets', e); }
+  try { await GP.applyPlanTargets(); } catch (e) { logError('plan targets', e); }
   // A sheet left open from the last screen (for example after a failed import) would cover the new one.
   document.querySelectorAll('.sheet-backdrop').forEach((s) => s.remove());
   try {
     await screen.render(app, arg);
     if (name === 'goal' || name === 'today') await addWhatsNew(name);
   } catch (err) {
-    app.innerHTML = `<div class="card"><h2>Something went wrong</h2><div class="muted small">${esc(String(err))}</div></div>`;
-    console.error(err);
+    logError(`${name} screen`, err);
+    app.innerHTML = `<div class="card"><h2>This screen hit a problem</h2>
+      <div class="muted small" style="line-height:1.45">${esc(String((err && err.message) || err))}</div>
+      <div class="small" style="margin-top:10px;line-height:1.45">Your data is safe. The other tabs still work. The problem was saved in Settings, Problem log, so you can copy it and send it over.</div>
+      <a class="btn secondary" href="#/settings">Open Settings</a></div>`;
   }
   window.scrollTo(0, 0);
 }

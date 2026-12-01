@@ -2,6 +2,17 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v40",
+      "date": "2026-12-01",
+      "title": "Safer app and a problem log",
+      "items": [
+        { "type": "new", "text": "If one part of a screen breaks, only that part is left out. Before, one broken card showed an error instead of the whole screen." },
+        { "type": "new", "text": "Settings has a Problem log. Anything that goes wrong is saved there with when and where. Tap Copy log and paste it to Claude to get it fixed." },
+        { "type": "change", "text": "If a whole screen does fail, it now says your data is safe, that the other tabs still work, and links to the Problem log." },
+        { "type": "change", "text": "Every update is now checked by automatic tests before it reaches your phone, including the sandwich math, saved meals, the report card and backups." }
+      ]
+    },
+    {
       "version": "v39",
       "date": "2026-12-01",
       "title": "Meal builder and report card fixes",

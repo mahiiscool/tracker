@@ -12,3 +12,12 @@ The What's new screen (Settings, What's new) reads this file fresh from the netw
 a card for any version newer than the last one the person read.
 
 Style for all text in the app: plain words, short sentences, no dashes.
+
+## Tests
+
+Before every push, run `python3 tests/run_tests.py` and make sure it ends with "All checks passed".
+GitHub runs the same tests on every push (Actions tab, "App tests"). A red X there means the push broke something.
+When you add a feature or fix a bug, add a check for it in `tests/run_tests.py`.
+
+Each card on a screen is drawn inside `safe('Name', ...)` from `js/errlog.js`, so one broken card is left out
+instead of taking the whole screen down, and the problem lands in Settings, Problem log. Do the same for new cards.
