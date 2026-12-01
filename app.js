@@ -2699,7 +2699,7 @@ const { openPrintView } = __m['js/goalprint.js'];
 const P = __m['js/goalplan.js'];
 const G = window.GoalCore;
 
-const GEAR = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>`;
+const GEAR = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>`;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const n1 = (x) => (Math.round(x * 10) / 10).toFixed(1);
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
@@ -2821,7 +2821,7 @@ function myNumbersSheet(plan, tgt, done) {
 async function render(el) {
   const today = dateStr();
   const plan = await P.getPlan();
-  const header = `<div class="header"><h1>Goal</h1><a class="icon-btn" href="#/settings" aria-label="Settings">${GEAR}</a></div>`;
+  const header = `<div class="header"><h1>Goal</h1><a class="setbtn" href="#/settings">${GEAR}<span>Settings</span></a></div>`;
 
   if (!plan) {
     const history = await P.getHistory();
@@ -3611,7 +3611,7 @@ async function render(el) {
   el.innerHTML = `
     <div class="header">
       <h1>Today</h1>
-      <a class="icon-btn" href="#/settings" aria-label="Settings">${GEAR}</a>
+      <a class="setbtn" href="#/settings">${GEAR}<span>Settings</span></a>
     </div>
     <p class="sub">${userName ? `Hi ${esc(userName)}. ` : ''}${long}</p>
     ${sundayTop}

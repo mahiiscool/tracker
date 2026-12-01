@@ -359,3 +359,16 @@ details.more > summary { color: var(--accent-2); }
 .sizerow input[type=range]::-moz-range-track { height: 6px; border-radius: 999px; background: var(--border); }
 .sizerow input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 999px; background: var(--accent); border: 3px solid var(--on-accent); }
 .sizeval { text-align: center; font-size: calc(18px * var(--fs)); color: var(--accent-2); }
+
+/* Settings button on the Goal and Today headers. A labeled pill so it is easy to spot. */
+.setbtn {
+  display: inline-flex; align-items: center; gap: 6px;
+  min-height: 44px; padding: 0 14px 0 10px;
+  border-radius: 999px;
+  background: var(--raised); border: 1px solid var(--accent);
+  color: var(--accent-2); text-decoration: none;
+  font-weight: 600; font-size: calc(15px * var(--fs));
+  flex: none;
+}
+.setbtn svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.setbtn:active { background: var(--accent); color: var(--on-accent); }

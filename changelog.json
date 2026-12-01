@@ -2,6 +2,14 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v36",
+      "date": "2026-12-01",
+      "title": "Easier to find Settings",
+      "items": [
+        { "type": "change", "text": "The Settings button on Today and Goal is now a labeled button with a gear and the word Settings, so it is easy to spot." }
+      ]
+    },
+    {
       "version": "v35",
       "date": "2026-12-01",
       "title": "Pinker Rose, fewer themes",
