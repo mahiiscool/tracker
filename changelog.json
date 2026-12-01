@@ -2,6 +2,16 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v37",
+      "date": "2026-12-01",
+      "title": "Random theme",
+      "items": [
+        { "type": "new", "text": "Settings, Theme has Random buttons: Any, Light only and Dark only. The app picks a new theme every time you open it, and never the same one twice in a row." },
+        { "type": "new", "text": "The colors stay the same while you use the app. Coming back after 10 minutes or more counts as opening it again." },
+        { "type": "new", "text": "Settings shows which theme it picked. Tap the Random button again to get another one right away." }
+      ]
+    },
+    {
       "version": "v36",
       "date": "2026-12-01",
       "title": "Easier to find Settings",

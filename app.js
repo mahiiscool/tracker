@@ -655,10 +655,34 @@ const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).j
 let chosenTheme = 'navy';
 // Themes that were removed. Anyone who picked one gets the closest one still in the list.
 const OLD_THEMES = { berry: 'rose', ember: 'rose', slate: 'midnight', paper: 'light', mint: 'light' };
-function applyTheme(id) {
+// Random modes pick a new theme each time the app opens. The pick is kept for the rest of that visit,
+// so the screen does not change colors while you use it, and it never repeats the last pick.
+const RANDOM_MODES = [
+  { id: 'random', label: 'Any', scheme: null },
+  { id: 'random-light', label: 'Light only', scheme: 'light' },
+  { id: 'random-dark', label: 'Dark only', scheme: 'dark' },
+];
+const randomPicks = {};
+let shownTheme = 'navy';
+function pickRandom(mode, fresh) {
+  if (!fresh && randomPicks[mode.id]) return randomPicks[mode.id];
+  let pool = THEMES.filter((x) => !mode.scheme || x.scheme === mode.scheme).map((x) => x.id);
+  let last = null;
+  try { last = localStorage.getItem('lastRandomTheme'); } catch { /* ignore */ }
+  if (pool.length > 1) pool = pool.filter((x) => x !== last);
+  const id = pool[Math.floor(Math.random() * pool.length)];
+  try { localStorage.setItem('lastRandomTheme', id); } catch { /* ignore */ }
+  randomPicks[mode.id] = id;
+  return id;
+}
+// fresh: true forces a new random pick (tapping a random button, or opening the app again).
+function applyTheme(id, { fresh = false } = {}) {
   if (OLD_THEMES[id]) id = OLD_THEMES[id];
-  chosenTheme = id === 'auto' || THEMES.some((x) => x.id === id) ? id : 'navy';
-  const realId = chosenTheme === 'auto' ? (phoneIsLight() ? AUTO_THEME.light : AUTO_THEME.dark) : chosenTheme;
+  const mode = RANDOM_MODES.find((x) => x.id === id);
+  chosenTheme = id === 'auto' || mode || THEMES.some((x) => x.id === id) ? id : 'navy';
+  const realId = mode ? pickRandom(mode, fresh)
+    : chosenTheme === 'auto' ? (phoneIsLight() ? AUTO_THEME.light : AUTO_THEME.dark) : chosenTheme;
+  shownTheme = realId;
   const t = THEMES.find((x) => x.id === realId);
   const s = document.documentElement.style;
   const vars = {
@@ -680,6 +704,18 @@ try {
   matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (chosenTheme === 'auto') applyTheme('auto'); });
 } catch { /* older phones: Auto still picks the right one each time the app opens */ }
 
+// iPhone keeps the app running in the background. Coming back after 10 minutes or more counts as
+// opening it again, so a random mode picks a new theme. Quick app switches keep the same colors.
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (hiddenAt && Date.now() - hiddenAt >= 10 * 60 * 1000 && chosenTheme.startsWith('random')) {
+    applyTheme(chosenTheme, { fresh: true });
+  }
+  hiddenAt = 0;
+});
+const themeShown = () => THEMES.find((x) => x.id === shownTheme);
+
 // Text size as a percent of normal. Inputs never go below 16px, or iPhone zooms in when you tap them.
 const TEXT_MIN = 70;
 const TEXT_MAX = 120;
@@ -695,7 +731,7 @@ try {
 } catch { /* ignore */ }
 
 return { esc, fmtW, fmtDate, addDays, openSheet, CHECK, dayNum, diffDays, mean, r1, nowTime, fmtLong, FONTS, applyFont,
-  THEMES, AUTO_THEME, applyTheme, applyTextSize, TEXT_MIN, TEXT_MAX };
+  THEMES, AUTO_THEME, RANDOM_MODES, themeShown, applyTheme, applyTextSize, TEXT_MIN, TEXT_MAX };
 })();
 
 /* ===== js/body.js ===== */
@@ -5706,7 +5742,7 @@ const { GOALS, ACTIVITY, suggestTargets } = __m['js/goals.js'];
 const { dailyWeights } = __m['js/stats.js'];
 const { friendSetupSheet } = __m['js/screens/setup.js'];
 const { steadyWeight, latestWeight } = __m['js/autotargets.js'];
-const { esc, fmtW, openSheet, FONTS, applyFont, THEMES, AUTO_THEME, applyTheme, applyTextSize, TEXT_MIN, TEXT_MAX } = __m['js/ui.js'];
+const { esc, fmtW, openSheet, FONTS, applyFont, THEMES, AUTO_THEME, RANDOM_MODES, themeShown, applyTheme, applyTextSize, TEXT_MIN, TEXT_MAX } = __m['js/ui.js'];
 const { openMiniPicker, miniSlots } = __m['js/skip.js'];
 const { openAddExercise, openEditSlot } = __m['js/plan.js'];
 const { targetFor } = __m['js/stats.js'];
@@ -5858,6 +5894,11 @@ async function render(el) {
           <span class="sw"><i style="background:${t.accent}"></i><i style="background:${t.ok}"></i><i style="background:${t.warn}"></i></span>
           ${t.label}</button>`).join('')}
       </div>
+      <div class="small muted" style="margin-top:14px;line-height:1.45">Random: a new theme every time you open the app.</div>
+      <div class="segs" style="margin-top:8px">
+        ${RANDOM_MODES.map((m) => `<button class="seg ${m.id === themeId ? 'on' : ''}" data-act="theme" data-val="${m.id}">${m.label}</button>`).join('')}
+      </div>
+      ${themeId.startsWith('random') ? `<div class="small muted" style="margin-top:8px">Showing ${esc(themeShown().label)} right now. Tap the button again for another one.</div>` : ''}
     </div>
 
     <div class="card">
@@ -5974,7 +6015,7 @@ async function render(el) {
     if (act === 'goal') { await setSetting('goal', btn.dataset.val); return again(); }
     if (act === 'recalc') return recalcSheet(again);
     if (act === 'font') { applyFont(btn.dataset.val); await setSetting('font', btn.dataset.val); return again(); }
-    if (act === 'theme') { applyTheme(btn.dataset.val); await setSetting('theme', btn.dataset.val); return again(); }
+    if (act === 'theme') { applyTheme(btn.dataset.val, { fresh: true }); await setSetting('theme', btn.dataset.val); return again(); }
     if (act === 'textsizeset') { await setSetting('textSize', applyTextSize(btn.dataset.val)); return again(); }
     if (act === 'startscreen') { await setSetting('startScreen', btn.dataset.val); return again(); }
     if (act === 'rule') { await setSetting('moveUpRule', btn.dataset.val); return again(); }
