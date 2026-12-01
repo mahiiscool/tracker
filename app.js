@@ -7,7 +7,7 @@ const __m = {};
 __m['js/db.js'] = (function () {
 // Small IndexedDB wrapper. No library needed.
 const DB_NAME = 'fitness-tracker';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 // keyPath defaults to an auto increment "id". indexes lists the fields to look up by.
 const STORES = {
@@ -24,6 +24,8 @@ const STORES = {
   checkIns:         { indexes: ['date'] },
   cardio:           { indexes: ['date'] },
   photos:           { indexes: ['date'] },
+  foods:            { indexes: [] },   // your own foods, from a label or typed in
+  meals:            { indexes: [] },   // saved meals: a name plus a list of ingredients
   settings:         { keyPath: 'key', auto: false, indexes: [] },
 };
 
@@ -1886,6 +1888,8 @@ async function importAll(data) {
     tx.onerror = () => reject(tx.error || new Error('Import failed. Nothing was changed.'));
     tx.onabort = () => reject(tx.error || new Error('Import failed. Nothing was changed.'));
   });
+  // A meal being built points at foods from the old data, so it goes too.
+  try { localStorage.removeItem('mealDraft'); } catch { /* ignore */ }
 }
 
 // Clears the logs you pick. The plan, exercises, presets and settings stay.
@@ -1919,6 +1923,7 @@ async function resetProgress(o) {
 
 async function resetAll() {
   for (const name of STORE_NAMES) await clear(name);
+  try { localStorage.removeItem('mealDraft'); } catch { /* ignore */ }
 }
 
 function csvCell(v) {
@@ -2555,7 +2560,7 @@ async function render(el, arg) {
        <button class="link" data-act="height">Height ${fmtHeight(prof.heightIn)}${prof.sex === 'f' ? ', female formula' : ''}. Change</button>`;
 
   el.innerHTML = `
-    <div class="header"><h1>Weight</h1></div>
+    <div class="header"><h1>Weight</h1><a class="helpbtn" href="#/help/weight" aria-label="Help">?</a></div>
     <p class="sub">Weigh in first thing in the morning</p>
     ${weighInHtml(daily, today, await proteinNote(today))}
 
@@ -2857,7 +2862,7 @@ function myNumbersSheet(plan, tgt, done) {
 async function render(el) {
   const today = dateStr();
   const plan = await P.getPlan();
-  const header = `<div class="header"><h1>Goal</h1><a class="setbtn" href="#/settings">${GEAR}<span>Settings</span></a></div>`;
+  const header = `<div class="header"><h1>Goal</h1><div class="hbtns"><a class="helpbtn" href="#/help/goal" aria-label="Help">?</a><a class="setbtn" href="#/settings">${GEAR}<span>Settings</span></a></div></div>`;
 
   if (!plan) {
     const history = await P.getHistory();
@@ -3631,6 +3636,8 @@ async function render(el) {
           <input type="file" id="photo" accept="image/*" capture="environment" hidden></label></div>`);
     }
   }
+  // extras.js loads after this file, so look it up when Today draws.
+  const reportCard = await __m['js/extras.js'].todayCardHtml(today);
   // Sunday reminder, shown at the very top until both waist and neck are logged this week.
   let sundayTop = '';
   if (d.getDay() === 0) {
@@ -3647,12 +3654,13 @@ async function render(el) {
   el.innerHTML = `
     <div class="header">
       <h1>Today</h1>
-      <a class="setbtn" href="#/settings">${GEAR}<span>Settings</span></a>
+      <div class="hbtns"><a class="helpbtn" href="#/help/today" aria-label="Help">?</a><a class="setbtn" href="#/settings">${GEAR}<span>Settings</span></a></div>
     </div>
     <p class="sub">${userName ? `Hi ${esc(userName)}. ` : ''}${long}</p>
     ${sundayTop}
     ${weigh}
     ${banners.join('')}
+    ${reportCard}
     ${workout}
     ${food}
     <button class="link notme" data-act="notme">${!userName || userName === 'Mahi' ? "I'm not Mahi" : 'Set up for someone else'}</button>
@@ -4159,7 +4167,7 @@ async function renderList(el, dayList) {
   }).join('');
 
   el.innerHTML = `
-    <div class="header"><h1>Workout</h1></div>
+    <div class="header"><h1>Workout</h1><a class="helpbtn" href="#/help/workout" aria-label="Help">?</a></div>
     <p class="sub">Week of ${fmtDate(ws)}</p>
     ${banner}
     ${dayCards}
@@ -5023,6 +5031,799 @@ function judgeDay(tot, t) {
 return { judgeFood, judgeDay };
 })();
 
+/* ===== js/meals.js ===== */
+__m['js/meals.js'] = (function () {
+// Weigh and build: a food list with real numbers, your own foods from labels, a meal builder that
+// adds everything up, and saved meals you can log again with new amounts.
+const { getAll, get, put, remove, dateStr } = __m['js/db.js'];
+const { targetFor } = __m['js/stats.js'];
+const { esc, fmtLong, openSheet, nowTime } = __m['js/ui.js'];
+const { judgeFood } = __m['js/judge.js'];
+
+const OZ = 28.3495;
+const LB = 453.592;
+const num = (v) => { const x = parseFloat(String(v).replace(',', '.')); return Number.isNaN(x) ? null : x; };
+const n0 = (v) => Math.round(v || 0);
+const r1 = (v) => Math.round((v || 0) * 10) / 10;
+const fmtQ = (v) => String(Math.round((v || 0) * 100) / 100);
+
+// Built in foods, per 100 g, from USDA FoodData Central (SR Legacy averages).
+// Raw and cooked meat are different numbers, because cooking drives off water. Pick the one that
+// matches how you weighed it. Anything with a nutrition label is more exact from the label.
+// defUnit: what a new line starts with. Plain weighed foods start at 100 g.
+const BUILTIN = [
+  { id: 'beef-bottom-round-raw', group: 'Meat and fish', name: 'Beef bottom round steak, raw', kcal: 149, protein: 22.7, carbs: 0, fat: 5.8 },
+  { id: 'beef-bottom-round-cooked', group: 'Meat and fish', name: 'Beef bottom round steak, cooked', kcal: 223, protein: 33.6, carbs: 0, fat: 8.9 },
+  { id: 'chicken-breast-raw', group: 'Meat and fish', name: 'Chicken breast, raw', kcal: 120, protein: 22.5, carbs: 0, fat: 2.6 },
+  { id: 'chicken-breast-cooked', group: 'Meat and fish', name: 'Chicken breast, cooked', kcal: 165, protein: 31.0, carbs: 0, fat: 3.6 },
+  { id: 'ground-beef-80-raw', group: 'Meat and fish', name: 'Ground beef 80/20, raw', kcal: 254, protein: 17.2, carbs: 0, fat: 20.0 },
+  { id: 'ground-beef-90-raw', group: 'Meat and fish', name: 'Ground beef 90/10, raw', kcal: 176, protein: 20.0, carbs: 0, fat: 10.0 },
+  { id: 'salmon-raw', group: 'Meat and fish', name: 'Salmon, farmed, raw', kcal: 208, protein: 20.4, carbs: 0, fat: 13.4 },
+  { id: 'tuna-can', group: 'Meat and fish', name: 'Tuna, canned in water, drained', kcal: 116, protein: 25.5, carbs: 0, fat: 0.8 },
+  { id: 'egg', group: 'Meat and fish', name: 'Egg, whole', kcal: 143, protein: 12.6, carbs: 0.7, fat: 9.5, units: [{ name: 'large egg', g: 50 }], defUnit: 'large egg' },
+  { id: 'rice-white-cooked', group: 'Carbs', name: 'White rice, cooked', kcal: 130, protein: 2.7, carbs: 28.2, fat: 0.3, units: [{ name: 'cup', g: 158 }] },
+  { id: 'rice-white-dry', group: 'Carbs', name: 'White rice, dry', kcal: 365, protein: 7.1, carbs: 80.0, fat: 0.7, units: [{ name: 'cup', g: 185 }] },
+  { id: 'pasta-cooked', group: 'Carbs', name: 'Pasta, cooked', kcal: 158, protein: 5.8, carbs: 30.9, fat: 0.9, units: [{ name: 'cup', g: 140 }] },
+  { id: 'oats-dry', group: 'Carbs', name: 'Oats, dry', kcal: 379, protein: 13.2, carbs: 67.7, fat: 6.5, units: [{ name: 'half cup', g: 40 }] },
+  { id: 'potato-baked', group: 'Carbs', name: 'Potato, baked with skin', kcal: 93, protein: 2.5, carbs: 21.2, fat: 0.1 },
+  { id: 'sweet-potato-baked', group: 'Carbs', name: 'Sweet potato, baked', kcal: 90, protein: 2.0, carbs: 20.7, fat: 0.2 },
+  { id: 'banana', group: 'Fruit and veg', name: 'Banana', kcal: 89, protein: 1.1, carbs: 22.8, fat: 0.3, units: [{ name: 'medium banana', g: 118 }], defUnit: 'medium banana' },
+  { id: 'apple', group: 'Fruit and veg', name: 'Apple', kcal: 52, protein: 0.3, carbs: 13.8, fat: 0.2, units: [{ name: 'medium apple', g: 182 }], defUnit: 'medium apple' },
+  { id: 'broccoli', group: 'Fruit and veg', name: 'Broccoli, raw', kcal: 34, protein: 2.8, carbs: 6.6, fat: 0.4 },
+  { id: 'avocado', group: 'Fruit and veg', name: 'Avocado', kcal: 160, protein: 2.0, carbs: 8.5, fat: 14.7 },
+  { id: 'milk-whole', group: 'Dairy', name: 'Milk, whole', kcal: 61, protein: 3.2, carbs: 4.8, fat: 3.3, units: [{ name: 'cup', g: 244 }], defUnit: 'cup' },
+  { id: 'milk-2', group: 'Dairy', name: 'Milk, 2%', kcal: 50, protein: 3.3, carbs: 4.8, fat: 2.0, units: [{ name: 'cup', g: 244 }], defUnit: 'cup' },
+  { id: 'greek-yogurt-nonfat', group: 'Dairy', name: 'Greek yogurt, plain, nonfat', kcal: 59, protein: 10.2, carbs: 3.6, fat: 0.4 },
+  { id: 'cheddar', group: 'Dairy', name: 'Cheddar cheese', kcal: 403, protein: 24.9, carbs: 1.3, fat: 33.1 },
+  { id: 'mayo', group: 'Fats and spreads', name: 'Mayonnaise', kcal: 680, protein: 1.0, carbs: 0.6, fat: 74.9, units: [{ name: 'tbsp', g: 13.8 }], defUnit: 'tbsp' },
+  { id: 'peanut-butter', group: 'Fats and spreads', name: 'Peanut butter', kcal: 588, protein: 25.1, carbs: 19.6, fat: 50.4, units: [{ name: 'tbsp', g: 16 }], defUnit: 'tbsp' },
+  { id: 'olive-oil', group: 'Fats and spreads', name: 'Olive oil', kcal: 884, protein: 0, carbs: 0, fat: 100, units: [{ name: 'tbsp', g: 13.5 }], defUnit: 'tbsp' },
+  { id: 'butter', group: 'Fats and spreads', name: 'Butter', kcal: 717, protein: 0.9, carbs: 0.1, fat: 81.1, units: [{ name: 'tbsp', g: 14.2 }], defUnit: 'tbsp' },
+].map((f) => ({ ...f, basis: 'g100', src: `b:${f.id}` }));
+
+// A food is either per 100 g (basis g100) or per one serving from a label (basis serving).
+// A serving food can also know its grams, so you can weigh it instead of counting.
+function userToFood(u) {
+  return {
+    src: `u:${u.id}`, name: u.name, basis: u.basis === 'serving' ? 'serving' : 'g100',
+    servingName: u.servingName || 'serving', servingG: u.servingG > 0 ? u.servingG : null,
+    kcal: u.kcal || 0, protein: u.protein || 0, carbs: u.carbs || 0, fat: u.fat || 0, units: [],
+  };
+}
+
+function unitsOf(f) {
+  if (f.typed) return [];
+  if (f.basis === 'serving') {
+    const out = [{ name: f.servingName || 'serving', g: f.servingG || null, serving: true }];
+    if (f.servingG) out.push({ name: 'g', g: 1 }, { name: 'oz', g: OZ });
+    return out;
+  }
+  return [{ name: 'g', g: 1 }, { name: 'oz', g: OZ }, { name: 'lb', g: LB }, ...(f.units || [])];
+}
+
+// kcal, protein, carbs and fat for qty of unit. Unknown units count as 0 instead of guessing.
+function macrosOf(f, qty, unitName) {
+  const q = Number(qty) > 0 ? Number(qty) : 0;
+  let factor = 0;
+  if (f.typed) factor = 1;
+  else if (f.basis === 'serving') {
+    if (unitName === (f.servingName || 'serving')) factor = q;
+    else {
+      const u = unitsOf(f).find((x) => x.name === unitName);
+      factor = u && u.g && f.servingG ? (q * u.g) / f.servingG : 0;
+    }
+  } else {
+    const u = unitsOf(f).find((x) => x.name === unitName);
+    factor = u && u.g ? (q * u.g) / 100 : 0;
+  }
+  return { kcal: f.kcal * factor, protein: f.protein * factor, carbs: f.carbs * factor, fat: f.fat * factor };
+}
+
+function sumItems(items) {
+  return items.reduce((a, it) => {
+    const m = macrosOf(it.food, it.qty, it.unit);
+    return { kcal: a.kcal + m.kcal, protein: a.protein + m.protein, carbs: a.carbs + m.carbs, fat: a.fat + m.fat };
+  }, { kcal: 0, protein: 0, carbs: 0, fat: 0 });
+}
+
+// Short text for each line, kept on the logged entry so you can see what went in.
+function partsOf(items) {
+  return items.map((it) => (it.food.typed ? it.food.name : `${fmtQ(it.qty)} ${it.unit} ${it.food.name}`));
+}
+
+function newItem(f) {
+  if (f.typed) return { food: f, qty: 1, unit: '' };
+  if (f.basis === 'serving') return { food: f, qty: 1, unit: f.servingName || 'serving' };
+  return f.defUnit ? { food: f, qty: 1, unit: f.defUnit } : { food: f, qty: 100, unit: 'g' };
+}
+
+const perLine = (f) => (f.basis === 'serving'
+  ? `${n0(f.kcal)} kcal, ${r1(f.protein)} g protein per ${esc(f.servingName || 'serving')}`
+  : `${n0(f.kcal)} kcal, ${r1(f.protein)} g protein per 100 g`);
+
+/* ---------------- Your own foods ---------------- */
+
+// Form for a food from a label. done(savedRow) runs after Save, or done(null) after Delete.
+function openFoodForm(row, done) {
+  const f = row || { name: '', basis: 'serving', servingName: '', servingG: null, kcal: null, protein: null, carbs: null, fat: null };
+  let basis = f.basis === 'g100' ? 'g100' : 'serving';
+  const { root, close } = openSheet(`
+    <h2>${row ? 'Edit food' : 'New food'}</h2>
+    <div class="small muted" style="line-height:1.45">Copy the numbers from the nutrition label. Then you only type how much you had.</div>
+    <label class="field">Name<input id="ff-name" value="${esc(f.name || '')}" placeholder="Bread, Dave's Killer"></label>
+    <div class="field">Label numbers are for</div>
+    <div class="segs" style="margin-top:6px">
+      <button type="button" class="seg ${basis === 'serving' ? 'on' : ''}" data-basis="serving">One serving</button>
+      <button type="button" class="seg ${basis === 'g100' ? 'on' : ''}" data-basis="g100">100 g</button>
+    </div>
+    <div id="ff-serv" ${basis === 'serving' ? '' : 'hidden'}>
+      <div class="grid2">
+        <label class="field">Serving is 1<input id="ff-sname" value="${esc(f.servingName || '')}" placeholder="slice"></label>
+        <label class="field">Grams, optional<input id="ff-sg" inputmode="decimal" value="${f.servingG ?? ''}" placeholder="28"></label>
+      </div>
+      <div class="small muted" style="margin-top:6px">Grams lets you weigh it too. Leave it empty if the label does not say.</div>
+    </div>
+    <div class="grid2">
+      <label class="field">kcal<input id="ff-kcal" inputmode="decimal" value="${f.kcal ?? ''}"></label>
+      <label class="field">Protein g<input id="ff-pro" inputmode="decimal" value="${f.protein ?? ''}"></label>
+      <label class="field">Carbs g<input id="ff-carb" inputmode="decimal" value="${f.carbs ?? ''}"></label>
+      <label class="field">Fat g<input id="ff-fat" inputmode="decimal" value="${f.fat ?? ''}"></label>
+    </div>
+    <button class="btn" data-act="save">Save food</button>
+    ${row ? '<button class="btn secondary" data-act="delete" style="color:var(--warn)">Delete food</button>' : ''}
+    <button class="btn secondary" data-act="cancel">Cancel</button>`);
+  const q = (id) => root.querySelector(id);
+  root.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-basis],[data-act]');
+    if (!b) return;
+    if (b.dataset.basis) {
+      basis = b.dataset.basis;
+      root.querySelectorAll('[data-basis]').forEach((x) => x.classList.toggle('on', x.dataset.basis === basis));
+      q('#ff-serv').hidden = basis !== 'serving';
+      return;
+    }
+    const act = b.dataset.act;
+    if (act === 'cancel') return close();
+    if (act === 'delete') {
+      await remove('foods', row.id);
+      close();
+      return done && done(null);
+    }
+    if (act === 'save') {
+      const name = q('#ff-name').value.trim();
+      const kcal = num(q('#ff-kcal').value);
+      if (!name) return q('#ff-name').classList.add('shake');
+      if (kcal === null || kcal < 0) return q('#ff-kcal').classList.add('shake');
+      const sg = num(q('#ff-sg').value);
+      const saved = {
+        ...(row || {}), name, basis,
+        servingName: basis === 'serving' ? (q('#ff-sname').value.trim() || 'serving') : null,
+        servingG: basis === 'serving' && sg > 0 ? sg : null,
+        kcal, protein: Math.max(0, num(q('#ff-pro').value) || 0),
+        carbs: Math.max(0, num(q('#ff-carb').value) || 0), fat: Math.max(0, num(q('#ff-fat').value) || 0),
+      };
+      saved.id = await put('foods', saved);
+      close();
+      if (done) done(saved);
+    }
+  });
+}
+
+// One off line typed in: total numbers for what you had, like "2 slices bread, 140 kcal".
+function openTypedForm(item, done) {
+  const f = item ? item.food : { name: '', kcal: null, protein: null, carbs: null, fat: null };
+  const { root, close } = openSheet(`
+    <h2>${item ? 'Edit line' : 'Type it in'}</h2>
+    <div class="small muted" style="line-height:1.45">Totals for what you had, for example 2 slices of bread at 140 kcal.</div>
+    <label class="field">What<input id="ty-name" value="${esc(f.name || '')}" placeholder="2 slices bread"></label>
+    <div class="grid2">
+      <label class="field">kcal<input id="ty-kcal" inputmode="decimal" value="${f.kcal ?? ''}"></label>
+      <label class="field">Protein g<input id="ty-pro" inputmode="decimal" value="${f.protein ?? ''}"></label>
+      <label class="field">Carbs g<input id="ty-carb" inputmode="decimal" value="${f.carbs ?? ''}"></label>
+      <label class="field">Fat g<input id="ty-fat" inputmode="decimal" value="${f.fat ?? ''}"></label>
+    </div>
+    <button class="btn" data-act="save">${item ? 'Save' : 'Add to meal'}</button>
+    <button class="btn secondary" data-act="cancel">Cancel</button>`);
+  const q = (id) => root.querySelector(id);
+  root.addEventListener('click', (e) => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (!act) return;
+    if (act === 'cancel') return close();
+    if (act === 'save') {
+      const kcal = num(q('#ty-kcal').value);
+      if (kcal === null || kcal < 0) return q('#ty-kcal').classList.add('shake');
+      const food = {
+        typed: true, src: 'typed', basis: 'serving', name: q('#ty-name').value.trim() || 'Typed in',
+        kcal, protein: Math.max(0, num(q('#ty-pro').value) || 0),
+        carbs: Math.max(0, num(q('#ty-carb').value) || 0), fat: Math.max(0, num(q('#ty-fat').value) || 0),
+      };
+      close();
+      done({ food, qty: 1, unit: '' });
+    }
+  });
+}
+
+// Search sheet. pick(food) gets a food from your list or the built in list.
+async function openFoodPicker(pick) {
+  const mine = (await getAll('foods')).map(userToFood).sort((a, b) => a.name.localeCompare(b.name));
+  const { root, close } = openSheet(`
+    <h2>Add a food</h2>
+    <input id="fp-q" placeholder="Search, like chicken or rice" autocomplete="off" style="width:100%">
+    <div class="grid2" style="margin-top:10px">
+      <button class="btn secondary" data-act="label" style="margin:0">From a label</button>
+      <button class="btn secondary" data-act="typed" style="margin:0">Type it in</button>
+    </div>
+    <div id="fp-list" style="margin-top:8px"></div>
+    <div class="small muted" style="margin-top:10px;line-height:1.45">Built in foods use USDA averages per 100 g. Raw and cooked meat have different numbers, so pick the one that matches how you weighed it. For anything with a label, the label is more exact.</div>
+    <button class="btn secondary" data-act="cancel">Cancel</button>`);
+  const list = root.querySelector('#fp-list');
+  const row = (f) => `<button class="row tap" data-src="${esc(f.src)}"><div style="text-align:left"><div class="name">${esc(f.name)}</div><div class="meta">${perLine(f)}</div></div><span class="muted">+</span></button>`;
+  const draw = () => {
+    const words = root.querySelector('#fp-q').value.toLowerCase().split(/\s+/).filter(Boolean);
+    const hit = (f) => words.every((w) => f.name.toLowerCase().includes(w));
+    const m = mine.filter(hit);
+    const b = BUILTIN.filter(hit);
+    let h = '';
+    if (m.length) h += `<h3 style="margin-top:12px">My foods</h3>${m.map(row).join('')}`;
+    if (b.length) {
+      let group = '';
+      for (const f of b) {
+        if (f.group !== group) { group = f.group; h += `<h3 style="margin-top:12px">${esc(group)}</h3>`; }
+        h += row(f);
+      }
+    }
+    list.innerHTML = h || '<div class="muted small" style="margin-top:10px">No match. Add it from a label, or type the numbers in.</div>';
+  };
+  draw();
+  root.querySelector('#fp-q').addEventListener('input', draw);
+  root.addEventListener('click', (e) => {
+    const r = e.target.closest('[data-src]');
+    if (r) {
+      const f = [...mine, ...BUILTIN].find((x) => x.src === r.dataset.src);
+      close();
+      return pick(f);
+    }
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'cancel') return close();
+    if (act === 'label') { close(); return openFoodForm(null, (saved) => { if (saved) pick(userToFood(saved)); }); }
+    if (act === 'typed') { close(); return openTypedForm(null, (item) => pick(item.food)); }
+  });
+}
+
+/* ---------------- Meal builder ---------------- */
+
+// The meal being built. Saved to this phone on every change, so closing the app loses nothing.
+let bm = null;
+const DRAFT = 'mealDraft';
+function saveDraft() { try { localStorage.setItem(DRAFT, JSON.stringify(bm)); } catch { /* ignore */ } }
+function loadDraft() { try { return JSON.parse(localStorage.getItem(DRAFT) || 'null'); } catch { return null; } }
+function clearDraft() { bm = null; try { localStorage.removeItem(DRAFT); } catch { /* ignore */ } }
+
+// Open the builder. meal: a saved meal to log or change, or null for a new one. date: which day to log to.
+function openBuilder({ meal = null, date = dateStr() } = {}) {
+  bm = meal
+    ? { mealId: meal.id, name: meal.name, items: JSON.parse(JSON.stringify(meal.items || [])), date }
+    : { mealId: null, name: '', items: [], date };
+  saveDraft();
+  location.hash = '#/food/build';
+}
+
+function itemHtml(it, i) {
+  const m = macrosOf(it.food, it.qty, it.unit);
+  const macro = `${n0(m.kcal)} kcal, ${r1(m.protein)} g protein`;
+  if (it.food.typed) {
+    return `<div class="ing">
+      <div class="ingtop"><div class="name">${esc(it.food.name)}</div><button class="link" data-act="rm" data-i="${i}">Remove</button></div>
+      <div class="ingrow"><span class="muted small">Typed in</span><span class="ingmac">${macro}</span><button class="chip" data-act="edittyped" data-i="${i}">Edit</button></div>
+    </div>`;
+  }
+  const units = unitsOf(it.food);
+  return `<div class="ing">
+    <div class="ingtop"><div class="name">${esc(it.food.name)}</div><button class="link" data-act="rm" data-i="${i}">Remove</button></div>
+    <div class="ingrow">
+      <input class="ingqty" data-i="${i}" inputmode="decimal" value="${fmtQ(it.qty)}" aria-label="Amount">
+      <select class="ingunit" data-i="${i}" aria-label="Unit">${units.map((u) => `<option value="${esc(u.name)}" ${u.name === it.unit ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>
+      <span class="ingmac" data-mac="${i}">${macro}</span>
+    </div>
+  </div>`;
+}
+
+// Saved meals keep a copy of each food. Swap in the current numbers, so editing a food from a label
+// also fixes the meals that use it. A unit that no longer fits goes back to the food's default.
+async function refreshItems(items) {
+  const mine = new Map((await getAll('foods')).map((u) => [`u:${u.id}`, userToFood(u)]));
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (!it || !it.food) { items.splice(i--, 1); continue; }
+    if (it.food.typed) continue;
+    const src = it.food.src || '';
+    const fresh = src.startsWith('b:') ? BUILTIN.find((f) => f.src === src) : mine.get(src);
+    if (fresh) it.food = fresh;
+    if (!unitsOf(it.food).some((u) => u.name === it.unit)) items[i] = newItem(it.food);
+  }
+}
+
+async function renderBuilder(el, judgeBox) {
+  if (!bm) bm = loadDraft();
+  if (!bm) bm = { mealId: null, name: '', items: [], date: dateStr() };
+  await refreshItems(bm.items);
+  const today = dateStr();
+  const date = bm.date || today;
+  const target = await targetFor(date);
+  const savedMeal = bm.mealId ? await get('meals', bm.mealId) : null;
+  if (bm.mealId && !savedMeal) bm.mealId = null; // deleted somewhere else
+  const dayWord = date === today ? 'today' : esc(fmtLong(date));
+
+  el.innerHTML = `
+    <a class="back" href="#/food">Food</a>
+    <div class="header"><h1>${bm.mealId ? 'Saved meal' : 'Build a meal'}</h1><a class="helpbtn" href="#/help/meals" aria-label="Help">?</a></div>
+    <p class="sub">Add what went in. Weigh it or count it, and the app does the math.</p>
+    <div class="card">
+      <label class="field" style="margin-top:0">Meal name<input id="mb-name" value="${esc(bm.name)}" placeholder="Steak sandwich"></label>
+    </div>
+    <div class="card">
+      <h3>What is in it</h3>
+      <div id="mb-items">${bm.items.map(itemHtml).join('') || '<div class="muted small">Nothing yet. Tap Add a food.</div>'}</div>
+      <button class="btn" data-act="add">Add a food</button>
+    </div>
+    <div class="card" id="mb-total"></div>
+    ${savedMeal ? '' : '<label class="check-line"><input type="checkbox" id="mb-save" checked> Also save as a meal for next time</label>'}
+    <button class="btn" data-act="log">Add to ${dayWord}</button>
+    ${savedMeal
+      ? `<button class="btn secondary" data-act="update">Save changes to this meal</button>
+         <button class="btn secondary" data-act="delmeal" style="color:var(--warn)">Delete saved meal</button>`
+      : '<button class="btn secondary" data-act="saveonly">Save meal without logging</button>'}
+    <button class="btn secondary" data-act="cancel">Cancel</button>`;
+
+  const drawTotal = () => {
+    const t = sumItems(bm.items);
+    el.querySelector('#mb-total').innerHTML = `
+      <h3>Total</h3>
+      <div class="stats" style="justify-content:space-between;text-align:left">
+        <div><b>${n0(t.kcal)}</b><span>kcal</span></div>
+        <div><b>${r1(t.protein)}</b><span>g protein</span></div>
+        <div><b>${r1(t.carbs)}</b><span>g carbs</span></div>
+        <div><b>${r1(t.fat)}</b><span>g fat</span></div>
+      </div>
+      ${t.kcal > 0 && judgeBox ? judgeBox(judgeFood({ kcal: t.kcal, protein: t.protein, carbs: t.carbs, fat: t.fat }, target)) : ''}`;
+  };
+  const drawItems = () => {
+    el.querySelector('#mb-items').innerHTML = bm.items.map(itemHtml).join('') || '<div class="muted small">Nothing yet. Tap Add a food.</div>';
+    drawTotal();
+  };
+  drawTotal();
+
+  // Typing an amount updates that line and the total without redrawing, so the keyboard stays up.
+  el.oninput = (e) => {
+    if (e.target.id === 'mb-name') { bm.name = e.target.value; saveDraft(); return; }
+    if (!e.target.classList.contains('ingqty')) return;
+    const i = Number(e.target.dataset.i);
+    const it = bm.items[i];
+    if (!it) return;
+    it.qty = num(e.target.value) ?? 0;
+    const m = macrosOf(it.food, it.qty, it.unit);
+    const cell = el.querySelector(`[data-mac="${i}"]`);
+    if (cell) cell.textContent = `${n0(m.kcal)} kcal, ${r1(m.protein)} g protein`;
+    saveDraft();
+    drawTotal();
+  };
+  el.onchange = (e) => {
+    if (!e.target.classList.contains('ingunit')) return;
+    const it = bm.items[Number(e.target.dataset.i)];
+    if (!it) return;
+    // Switching units keeps the same amount of food (300 g becomes 10.6 oz, 2 large eggs become 100 g).
+    // If a unit has no known weight, it starts fresh at 1, or 100 for grams.
+    const us = unitsOf(it.food);
+    const from = us.find((u) => u.name === it.unit);
+    const to = us.find((u) => u.name === e.target.value);
+    if (from && to && from.g && to.g) {
+      it.qty = (it.qty * from.g) / to.g; // kept exact, shown rounded, so g to oz and back stays 300
+    } else it.qty = to && to.name === 'g' ? 100 : 1;
+    it.unit = e.target.value;
+    saveDraft();
+    drawItems();
+  };
+
+  const meaningful = () => bm.items.length > 0;
+  const mealName = () => (bm.name || '').trim();
+  const asEntry = () => {
+    const t = sumItems(bm.items);
+    return {
+      date, time: nowTime(), name: mealName() || 'Meal',
+      kcal: n0(t.kcal), protein: r1(t.protein), carbs: r1(t.carbs), fat: r1(t.fat),
+      presetId: null, mealId: bm.mealId || null,
+      parts: partsOf(bm.items),
+    };
+  };
+  const mealRow = async () => {
+    const all = await getAll('meals');
+    const row = { name: mealName(), items: bm.items, sortOrder: all.length };
+    if (bm.mealId) {
+      const old = all.find((m) => m.id === bm.mealId);
+      if (old) { row.id = old.id; row.sortOrder = old.sortOrder; }
+    }
+    return row;
+  };
+  const needName = () => {
+    const inp = el.querySelector('#mb-name');
+    inp.classList.remove('shake'); void inp.offsetWidth; inp.classList.add('shake');
+    inp.focus();
+  };
+  const needItems = () => {
+    const b = el.querySelector('[data-act="add"]');
+    b.classList.remove('shake'); void b.offsetWidth; b.classList.add('shake');
+  };
+
+  el.onclick = async (e) => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const act = b.dataset.act;
+    if (act === 'add') {
+      return openFoodPicker((f) => {
+        bm.items.push(newItem(f));
+        saveDraft();
+        drawItems();
+        const inputs = el.querySelectorAll('.ingqty');
+        const last = inputs[inputs.length - 1];
+        if (last && !f.typed && bm.items[bm.items.length - 1].food === f) { last.focus(); last.select(); }
+      });
+    }
+    if (act === 'rm') { bm.items.splice(Number(b.dataset.i), 1); saveDraft(); return drawItems(); }
+    if (act === 'edittyped') {
+      const i = Number(b.dataset.i);
+      return openTypedForm(bm.items[i], (item) => { bm.items[i] = item; saveDraft(); drawItems(); });
+    }
+    if (act === 'cancel') { clearDraft(); location.hash = '#/food'; return; }
+    if (act === 'log') {
+      if (!meaningful()) return needItems();
+      const alsoSave = !bm.mealId && el.querySelector('#mb-save') && el.querySelector('#mb-save').checked;
+      if (alsoSave && !mealName()) return needName();
+      if (alsoSave) {
+        const row = await mealRow();
+        bm.mealId = await put('meals', row);
+      }
+      await put('foodEntries', asEntry());
+      clearDraft();
+      location.hash = '#/food';
+      return;
+    }
+    if (act === 'saveonly' || act === 'update') {
+      if (!meaningful()) return needItems();
+      if (!mealName()) return needName();
+      await put('meals', await mealRow());
+      clearDraft();
+      location.hash = '#/food';
+      return;
+    }
+    if (act === 'delmeal') {
+      const { root, close } = openSheet(`
+        <h2>Delete ${esc(mealName() || 'this meal')}?</h2>
+        <div class="muted small">Only the saved meal goes. Anything you already logged stays in your days.</div>
+        <button class="btn" data-act="yes" style="background:var(--warn);color:var(--on-warn)">Delete meal</button>
+        <button class="btn secondary" data-act="no">Cancel</button>`);
+      root.addEventListener('click', async (ev) => {
+        const a = ev.target.closest('[data-act]')?.dataset.act;
+        if (a === 'no') return close();
+        if (a === 'yes') {
+          await remove('meals', bm.mealId);
+          close();
+          clearDraft();
+          location.hash = '#/food';
+        }
+      });
+    }
+  };
+}
+
+/* ---------------- My foods screen ---------------- */
+
+async function renderFoods(el) {
+  const mine = (await getAll('foods')).sort((a, b) => a.name.localeCompare(b.name));
+  el.innerHTML = `
+    <a class="back" href="#/food">Food</a>
+    <div class="header"><h1>My foods</h1><a class="helpbtn" href="#/help/meals" aria-label="Help">?</a></div>
+    <p class="sub">Foods you added from labels. They show first when you build a meal.</p>
+    <div class="card">
+      ${mine.map((u) => `<button class="row tap" data-id="${u.id}"><div style="text-align:left"><div class="name">${esc(u.name)}</div><div class="meta">${perLine(userToFood(u))}</div></div><span class="muted">Edit</span></button>`).join('') || '<div class="muted small">No foods yet. Add one from a nutrition label.</div>'}
+      <button class="btn" data-act="new">Add a food from a label</button>
+    </div>
+    <details class="card">
+      <summary>Built in foods (${BUILTIN.length})</summary>
+      <div class="small muted" style="margin-top:8px;line-height:1.45">USDA averages per 100 g. Raw and cooked meat have different numbers, because cooking drives off water. Weigh it raw and use raw, or weigh it cooked and use cooked.</div>
+      ${BUILTIN.map((f) => `<div class="row"><div><div class="name">${esc(f.name)}</div><div class="meta">${perLine(f)}, ${r1(f.carbs)} g carbs, ${r1(f.fat)} g fat</div></div></div>`).join('')}
+    </details>`;
+  el.oninput = null;
+  el.onchange = null;
+  el.onclick = async (e) => {
+    const r = e.target.closest('[data-id]');
+    if (r) return openFoodForm(mine.find((u) => u.id === Number(r.dataset.id)), () => renderFoods(el));
+    if (e.target.closest('[data-act="new"]')) return openFoodForm(null, () => renderFoods(el));
+  };
+}
+
+return { BUILTIN, unitsOf, macrosOf, sumItems, partsOf, newItem, userToFood, refreshItems, openBuilder, renderBuilder, renderFoods, openFoodForm };
+})();
+
+/* ===== js/extras.js ===== */
+__m['js/extras.js'] = (function () {
+// Extras you can turn on in Settings, the help guide, and the data and privacy page.
+const { getAll, getAllByIndex, getSetting, setSetting, dateStr, weekStart, parseDate } = __m['js/db.js'];
+const { getDays } = __m['js/seed.js'];
+const { dailyWeights, avgWindow, targetFor } = __m['js/stats.js'];
+const { esc, addDays, fmtLong } = __m['js/ui.js'];
+const { judgeDay } = __m['js/judge.js'];
+
+const n0 = (v) => Math.round(v || 0);
+const r1 = (v) => Math.round((v || 0) * 10) / 10;
+const help = (s) => `<a class="helpbtn" href="#/help/${s}" aria-label="Help">?</a>`;
+
+// The list of extras. Each is off until you turn it on.
+const EXTRAS = [
+  { key: 'extraReport', title: 'Sunday report card', text: 'A grade for your week every Sunday: workouts, protein, logging and weigh ins. It shows on Today on Sunday and Monday.' },
+];
+async function extraOn(key) { return !!(await getSetting(key, false)); }
+
+/* ---------------- Sunday report card ---------------- */
+
+// Which week the report shows by default: this week on Sunday, otherwise the last full week.
+function defaultWeek(today = dateStr()) {
+  const d = parseDate(today);
+  const ws = weekStart(d);
+  return d.getDay() === 0 ? ws : addDays(ws, -7);
+}
+
+async function weekReport(ws) {
+  const we = addDays(ws, 6);
+  const today = dateStr();
+  const lastDay = we < today ? we : today; // a week still running only counts the days so far
+  const dates = [];
+  for (let x = ws; x <= lastDay; x = addDays(x, 1)) dates.push(x);
+  const nDays = dates.length || 1;
+
+  // Workouts
+  const planned = (await getDays()).length;
+  const sessions = (await getAll('sessions')).filter((s) => !s.imported && s.date >= ws && s.date <= we);
+  let done = 0; let minis = 0; let skips = 0; let setsDone = 0;
+  for (const s of sessions) {
+    const sets = (await getAllByIndex('sets', 'sessionId', s.id)).filter((r) => r.completed);
+    setsDone += sets.length;
+    if (s.skipped && !s.mini) { skips += 1; continue; }
+    if (!sets.length) continue;
+    if (s.mini) minis += 1;
+    else done += s.comboDays && s.comboDays.length ? s.comboDays.length : 1;
+  }
+  done = Math.min(done, planned);
+
+  // Food
+  const targetRows = await getAll('nutritionTargets');
+  const byDay = new Map();
+  for (const e of (await getAll('foodEntries')).filter((x) => x.date >= ws && x.date <= lastDay)) {
+    const t = byDay.get(e.date) || { kcal: 0, protein: 0 };
+    t.kcal += e.kcal || 0; t.protein += e.protein || 0;
+    byDay.set(e.date, t);
+  }
+  let proteinDays = 0; let onTarget = 0; let kcalSum = 0; let proSum = 0;
+  for (const [date, tot] of byDay) {
+    const j = judgeDay(tot, await targetFor(date, targetRows));
+    if (j.proteinPct >= 1) proteinDays += 1;
+    if (j.tier === 'good') onTarget += 1;
+    kcalSum += tot.kcal; proSum += tot.protein;
+  }
+  const foodDays = byDay.size;
+  const tgt = await targetFor(lastDay, targetRows);
+
+  // Weight: the 7 day average at the end of this week against the end of last week.
+  const daily = await dailyWeights();
+  const weighDays = daily.filter((d) => d.date >= ws && d.date <= lastDay).length;
+  const avgNow = avgWindow(daily, lastDay);
+  const avgPrev = avgWindow(daily, addDays(ws, -1));
+  const change = avgNow && avgPrev ? avgNow - avgPrev : null;
+
+  // Cardio
+  const cardioMin = (await getAll('cardio')).filter((c) => c.date >= ws && c.date <= lastDay).reduce((a, c) => a + (c.minutes || 0), 0);
+
+  // Grade out of 100. Workouts 40, protein 30, food logging 15, weigh ins 15.
+  // A mini workout counts as half a day. Days not reached yet in a running week do not count against you.
+  const plannedSoFar = we <= today ? planned : Math.max(1, Math.round((planned * nDays) / 7));
+  const wPart = planned ? Math.min(1, (done + minis * 0.5) / plannedSoFar) : 1;
+  const score = Math.round(wPart * 40 + (proteinDays / nDays) * 30 + (foodDays / nDays) * 15 + (Math.min(weighDays, nDays) / nDays) * 15);
+  const grade = score >= 90 ? 'A' : score >= 80 ? 'B' : score >= 70 ? 'C' : score >= 60 ? 'D' : 'F';
+
+  // Plain notes: what went well and what to work on.
+  const good = []; const work = [];
+  if (planned && done >= planned) good.push('Every planned workout done.');
+  else if (planned) work.push(`${done} of ${planned} workouts done${skips ? `, ${skips} skipped` : ''}.`);
+  if (proteinDays >= Math.ceil(nDays * 0.8)) good.push(`Protein goal hit on ${proteinDays} of ${nDays} days.`);
+  else work.push(`Protein goal hit on ${proteinDays} of ${nDays} days. Add a protein food to the meal you skip it at.`);
+  if (foodDays < nDays) work.push(`Food logged on ${foodDays} of ${nDays} days. Days you do not log cannot count.`);
+  else good.push('Food logged every day.');
+  if (weighDays < nDays) work.push(`Weighed in on ${weighDays} of ${nDays} days. More weigh ins make the trend line more honest.`);
+  else good.push('Weighed in every day.');
+
+  return {
+    ws, we, nDays, running: we > today, planned, done, minis, skips, setsDone,
+    foodDays, proteinDays, onTarget, avgKcal: foodDays ? kcalSum / foodDays : 0, avgPro: foodDays ? proSum / foodDays : 0, tgt,
+    weighDays, avgNow, change, cardioMin, score, grade, good, work,
+  };
+}
+
+const range = (ws) => {
+  const a = parseDate(ws); const b = parseDate(addDays(ws, 6));
+  const o = { month: 'short', day: 'numeric' };
+  return `${a.toLocaleDateString(undefined, o)} to ${b.toLocaleDateString(undefined, o)}`;
+};
+
+async function renderReport(el, arg) {
+  if (!(await extraOn('extraReport'))) {
+    el.innerHTML = `
+      <a class="back" href="#/settings">Settings</a>
+      <div class="header"><h1>Report card</h1>${help('extras')}</div>
+      <div class="card"><div>The Sunday report card is off.</div>
+      <button class="btn" data-act="on">Turn it on</button></div>`;
+    el.onclick = async (e) => {
+      if (!e.target.closest('[data-act="on"]')) return;
+      await setSetting('extraReport', true);
+      renderReport(el, arg);
+    };
+    return;
+  }
+  const today = dateStr();
+  const thisWeek = weekStart(parseDate(today));
+  const ws = /^\d{4}-\d{2}-\d{2}$/.test(arg || '') ? weekStart(parseDate(arg)) : defaultWeek(today);
+  const r = await weekReport(ws);
+  if (ws > (await getSetting('reportSeen', ''))) await setSetting('reportSeen', ws);
+  const gcol = r.grade === 'A' || r.grade === 'B' ? 'var(--ok)' : r.grade === 'C' ? 'var(--accent)' : 'var(--warn)';
+  const ch = r.change === null ? 'Not enough weigh ins' : `${r.change > 0 ? 'Up' : r.change < 0 ? 'Down' : 'No change,'} ${Math.abs(r.change).toFixed(1)} lb`;
+
+  el.innerHTML = `
+    <a class="back" href="#/today">Today</a>
+    <div class="header"><h1>Report card</h1>${help('extras')}</div>
+    <div class="datebar">
+      <a class="icon-btn" href="#/report/${addDays(ws, -7)}" aria-label="Previous week">&lt;</a>
+      <div>${esc(range(ws))}</div>
+      ${ws < thisWeek ? `<a class="icon-btn" href="#/report/${addDays(ws, 7)}" aria-label="Next week">&gt;</a>` : '<button class="icon-btn" disabled>&gt;</button>'}
+    </div>
+    <div class="card" style="display:flex;align-items:center;gap:18px">
+      <div class="grade" style="color:${gcol};border-color:${gcol}">${r.grade}</div>
+      <div><div class="name">${r.score} out of 100</div>
+      <div class="small muted" style="line-height:1.45">${r.running ? `Week so far, ${r.nDays} of 7 days.` : 'Full week.'}</div></div>
+    </div>
+    ${r.good.length ? `<div class="card"><h3>Went well</h3><ul class="jnotes">${r.good.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+    ${r.work.length ? `<div class="card"><h3>Work on</h3><ul class="jnotes">${r.work.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+    <div class="card">
+      <h3>The numbers</h3>
+      <div class="row"><div class="name">Workouts</div><div class="scheme">${r.done} of ${r.planned}${r.minis ? `, ${r.minis} mini` : ''}</div></div>
+      <div class="row"><div class="name">Sets logged</div><div class="scheme">${r.setsDone}</div></div>
+      <div class="row"><div class="name">Average calories</div><div class="scheme">${r.foodDays ? `${n0(r.avgKcal)} of ${n0(r.tgt.kcal)}` : 'None logged'}</div></div>
+      <div class="row"><div class="name">Average protein</div><div class="scheme">${r.foodDays ? `${n0(r.avgPro)} of ${n0(r.tgt.protein)} g` : 'None logged'}</div></div>
+      <div class="row"><div class="name">Days on target</div><div class="scheme">${r.onTarget} of ${r.nDays}</div></div>
+      <div class="row"><div class="name">Weight trend</div><div class="scheme">${esc(ch)}</div></div>
+      ${r.avgNow ? `<div class="row"><div class="name">7 day average</div><div class="scheme">${r1(r.avgNow)} lb</div></div>` : ''}
+      ${r.cardioMin ? `<div class="row"><div class="name">Cardio</div><div class="scheme">${n0(r.cardioMin)} min</div></div>` : ''}
+    </div>
+    <details class="card"><summary>How the grade works</summary>
+      <div class="small" style="line-height:1.5;margin-top:8px">Out of 100. Workouts done are worth 40, and a mini workout counts as half. Days you hit your protein goal are worth 30. Days you logged food are worth 15. Days you weighed in are worth 15. 90 and up is an A, 80 a B, 70 a C, 60 a D. While a week is still running, only the days so far count.</div>
+    </details>`;
+  el.onclick = null;
+}
+
+// Card on Today, Sunday and Monday, until you open that week's report.
+async function todayCardHtml(today = dateStr()) {
+  if (!(await extraOn('extraReport'))) return '';
+  const day = parseDate(today).getDay();
+  if (day !== 0 && day !== 1) return '';
+  const ws = defaultWeek(today);
+  if ((await getSetting('reportSeen', '')) >= ws) return '';
+  const r = await weekReport(ws);
+  return `<a class="card linkcard" href="#/report" style="display:flex;align-items:center;gap:14px">
+    <div class="grade small">${r.grade}</div>
+    <div><h3 style="margin:0">Your week's report card</h3><div class="small muted" style="margin-top:4px">${esc(range(ws))}. Tap to see how it went.</div></div></a>`;
+}
+
+/* ---------------- Help guide ---------------- */
+
+const HELP = [
+  ['start', 'Getting started', `
+    <p>The app has six tabs at the bottom: Goal, Today, Workout, Food, Weight and Progress. Settings is the gear button at the top of Goal and Today.</p>
+    <p>A normal day: weigh in on Today when you wake up, do the workout it shows, and log what you eat on Food.</p>
+    <p>Every screen has a question mark at the top. Tap it to jump to the help for that screen.</p>
+    <p>Everything you log stays on this phone. See <a href="#/privacy">Your data and privacy</a>.</p>`],
+  ['goal', 'Goal', `
+    <p>Set a goal weight and the app builds a plan: calories each week, weight checkpoints and a cardio schedule. It works for cutting, a lean bulk or holding your weight.</p>
+    <p>The Goal tab shows the week you are in, your real weight against the plan, and what is next.</p>`],
+  ['today', 'Today', `
+    <p>Weigh in first thing in the morning, after the bathroom and before food. Daily weight jumps around with water and salt, so the app uses a 7 day average.</p>
+    <p>Below that is today's workout, or the next one on a rest day, and a short food summary.</p>
+    <p>Cards show up here when something needs you: a check in, a backup reminder, a monthly photo, or the Sunday waist and neck.</p>`],
+  ['workout', 'Workout', `
+    <p>Tap a day to start. Each exercise shows a target weight and reps for this week. Log what you actually did, even if it is different.</p>
+    <p>When you hit the top of the rep range, the app moves you up next time. Settings, When to move up, decides if the first set or every set has to hit it.</p>
+    <p>Missed a day? Use Combine with a missed day on Today, or Skip this day. A skip can still be a short mini workout.</p>`],
+  ['food', 'Food', `
+    <p>The rings show calories and protein for the day. Protein is the one to hit. Calories are a range.</p>
+    <p>Quick add is for numbers you already know. Presets are foods you eat often: one tap logs them, and a long press edits them.</p>
+    <p>Tap any entry to change or delete it. The arrows at the top let you log on a day you forgot.</p>
+    <p>The colored tag on each food says how good it is for your goal, mainly protein per calorie.</p>`],
+  ['meals', 'Weigh and build meals', `
+    <p>Build a meal on the Food tab adds up anything you made, like a sandwich. Add each part, type how much, and the app does the math.</p>
+    <p>For example: 2 slices of bread at 140 kcal (Type it in), 300 g of bottom round (from the list), and 1 tbsp of mayo (from the list).</p>
+    <p>Built in foods use USDA numbers per 100 g. Meat is different raw and cooked, because cooking drives off water. If you weighed it raw, pick raw. If you weighed it cooked, pick cooked.</p>
+    <p>From a label saves a food from its nutrition label, so next time you only type how much. They live in My foods.</p>
+    <p>Leave Also save as a meal for next time ticked, and the meal shows up under Saved meals. Tap it to log it again with new amounts, or tap Add to log it as it was.</p>
+    <p>The meal is kept while you build it, so leaving the app does not lose it.</p>`],
+  ['weight', 'Weigh ins and measurements', `
+    <p>The Weight tab is for weigh ins and measurements. Weigh in every morning. On Sunday, measure your waist and neck at the same spots each time. With your height, that gives a body fat estimate.</p>`],
+  ['progress', 'Progress', `
+    <p>Three parts: Lifts, Body and Food. Lifts shows each exercise week by week. Body shows weight, waist, body fat, photos and check ins. Food shows calories and protein per day.</p>`],
+  ['extras', 'Extras', `
+    <p>Extras are things you can turn on in Settings, Extras. They are off until you want them.</p>
+    <p>Sunday report card: a grade for your week. Workouts are worth 40, protein days 30, food logging 15 and weigh ins 15. It shows on Today on Sunday and Monday, and you can look back at any week.</p>`],
+  ['settings', 'Settings', `
+    <p>Theme, text size and font change how the app looks. Notifications, body fat, your goal and nutrition targets are here too.</p>
+    <p>Back up often. Your data only lives on this phone, so the backup file is your only copy if the phone is lost. Import backup file brings a backup back.</p>`],
+];
+
+// Where Back goes from each help topic.
+const HELP_BACK = { start: 'today', goal: 'goal', today: 'today', workout: 'workout', food: 'food', meals: 'food', weight: 'weight', progress: 'progress', extras: 'settings', settings: 'settings' };
+
+async function renderHelp(el, arg) {
+  const open = HELP.some(([k]) => k === arg) ? arg : 'start';
+  el.innerHTML = `
+    <a class="back" href="#/${HELP_BACK[open] || 'today'}">Back</a>
+    <div class="header"><h1>Help</h1></div>
+    <p class="sub">Tap a topic to open it.</p>
+    ${HELP.map(([k, t, body]) => `<details class="card help" id="help-${k}" ${k === open ? 'open' : ''}><summary>${esc(t)}</summary><div class="helpbody">${body}</div></details>`).join('')}
+    <a class="card linkcard" href="#/privacy" style="display:flex;align-items:center;justify-content:space-between">
+      <div><h3 style="margin:0">Your data and privacy</h3><div class="small muted" style="margin-top:4px">Where your data lives and who can see it</div></div>
+      <span class="muted" style="font-size:calc(22px * var(--fs, 1))">&rsaquo;</span>
+    </a>`;
+  el.onclick = null;
+  if (open !== 'start') requestAnimationFrame(() => { const d = el.querySelector(`#help-${open}`); if (d) d.scrollIntoView({ block: 'start' }); });
+}
+
+/* ---------------- Data and privacy ---------------- */
+
+async function renderPrivacy(el) {
+  el.innerHTML = `
+    <a class="back" href="#/settings">Settings</a>
+    <div class="header"><h1>Your data</h1>${help('start')}</div>
+    <p class="sub">How this app keeps what you log, in plain words.</p>
+    <div class="card helpbody">
+      <h3>It stays on your phone</h3>
+      <p>Everything you log lives in a storage space on this phone that only this app can open. That covers weigh ins, workouts, food, measurements and photos.</p>
+      <p>There is no account, no login and no server. Nothing you log is sent anywhere. Nobody else, including whoever made the app, can see it.</p>
+    </div>
+    <div class="card helpbody">
+      <h3>What does use the internet</h3>
+      <p>The app files themselves come from GitHub Pages, the same way any website loads. GitHub sees that your phone asked for them, like any website would. It does not see your data.</p>
+      <p>The What's new list is fetched from the same place. After the first load the app works with no internet at all.</p>
+      <p>There are no ads, no trackers and no analytics.</p>
+    </div>
+    <div class="card helpbody">
+      <h3>Who can get to it</h3>
+      <p>Anyone who can unlock your phone and open the app. Your phone lock is the lock for the app too.</p>
+      <p>A backup file is a normal file. Whoever has the file can read it, so keep it somewhere private, like your own iCloud Drive.</p>
+    </div>
+    <div class="card helpbody">
+      <h3>How you can lose it</h3>
+      <p>Deleting the app from your Home Screen, or clearing Safari website data, deletes everything. A lost or reset phone takes it too.</p>
+      <p>The backup in Settings is your safety net, and Today reminds you once a week. To move to a new phone, back up on the old one and use Import backup file on the new one.</p>
+      <p>If the app is not opened for a long time, the phone could clear its storage to save space. The app asks the phone to keep it, and opening it now and then keeps it safe.</p>
+    </div>
+    <div class="card helpbody">
+      <h3>Notifications</h3>
+      <p>The red number on the icon is worked out on your phone. Timed reminders come from an iPhone Shortcuts automation that you set up yourself. Nothing comes from a server.</p>
+    </div>
+    <div class="card helpbody">
+      <h3>Deleting your data</h3>
+      <p>Settings has Reset everything near the bottom. Removing the app from your Home Screen also deletes it. Either way it is gone for good unless you kept a backup.</p>
+    </div>`;
+  el.onclick = null;
+}
+
+return { EXTRAS, extraOn, renderReport, todayCardHtml, weekReport, defaultWeek, renderHelp, renderPrivacy, HELP };
+})();
+
 /* ===== js/screens/food.js ===== */
 __m['js/screens/food.js'] = (function () {
 // Food tab: calories and protein for the day.
@@ -5032,6 +5833,7 @@ const { esc, fmtLong, openSheet, addDays, nowTime } = __m['js/ui.js'];
 const { getDays } = __m['js/seed.js'];
 const { maybeAutoAdjust, latestWeight } = __m['js/autotargets.js'];
 const { judgeFood, judgeDay } = __m['js/judge.js'];
+const MB = __m['js/meals.js'];
 
 let viewDate = null; // lets you log for another day when you forgot
 let viewBase = null; // the real "today" when viewDate was set, so a new day resets the view
@@ -5079,6 +5881,8 @@ function ring(value, goal, label, unit) {
 
 async function render(el, arg) {
   if (arg === 'review') return renderReview(el);
+  if (arg === 'build') return MB.renderBuilder(el, judgeBox);
+  if (arg === 'foods') return MB.renderFoods(el);
   const today = dateStr();
   if (!viewDate || viewBase !== today) { viewDate = today; viewBase = today; }
   const date = viewDate;
@@ -5087,6 +5891,7 @@ async function render(el, arg) {
   const lw = autoProtein && !(await getSetting('goalPlan', null)) ? await latestWeight(date) : null;
   const entries = (await getAllByIndex('foodEntries', 'date', date)).sort((a, b) => (a.time || '').localeCompare(b.time || '') || a.id - b.id);
   const presets = (await getAll('foodPresets')).sort((a, b) => a.sortOrder - b.sortOrder);
+  const meals = (await getAll('meals')).sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name));
   const target = await targetFor(date);
   const tot = entries.reduce((a, e) => ({
     kcal: a.kcal + (e.kcal || 0), protein: a.protein + (e.protein || 0),
@@ -5099,7 +5904,7 @@ async function render(el, arg) {
   const yesterdayCount = (await getAllByIndex('foodEntries', 'date', addDays(date, -1))).length;
 
   el.innerHTML = `
-    <div class="header"><h1>Food</h1></div>
+    <div class="header"><h1>Food</h1><a class="helpbtn" href="#/help/food" aria-label="Help">?</a></div>
     <div class="datebar">
       <button class="icon-btn" data-act="prev" aria-label="Previous day">&lt;</button>
       <div>${date === today ? 'Today' : fmtLong(date)}</div>
@@ -5132,6 +5937,22 @@ async function render(el, arg) {
       <div id="q-judge"></div>
       <label class="check-line"><input type="checkbox" id="q-preset"> Save as preset</label>
       <button class="btn" data-act="quick">Add</button>
+    </div>
+
+    <div class="card">
+      <h3>Weigh and build</h3>
+      <div class="small muted" style="line-height:1.45">Add up a meal you made. Weigh or count each part and the math is done for you.</div>
+      <div class="grid2" style="margin-top:10px">
+        <button class="btn" data-act="build" style="margin:0">Build a meal</button>
+        <a class="btn secondary" href="#/food/foods" style="margin:0;text-decoration:none;text-align:center;line-height:52px">My foods</a>
+      </div>
+      ${meals.length ? `<h3 style="margin-top:16px">Saved meals</h3>
+        ${meals.map((m) => { const t = MB.sumItems(m.items || []); return `
+          <div class="row mealrow">
+            <button class="tap mealopen" data-act="meal" data-id="${m.id}"><div class="name">${esc(m.name)}</div><div class="meta">${n0(t.kcal)} kcal, ${n0(t.protein)} g protein, ${(m.items || []).length} ${(m.items || []).length === 1 ? 'item' : 'items'}</div></button>
+            <button class="chip" data-act="mealadd" data-id="${m.id}">Add</button>
+          </div>`; }).join('')}
+        <div class="small muted" style="margin-top:8px">Tap a meal to change the amounts first. Add logs it as saved.</div>` : ''}
     </div>
 
     <div class="card">
@@ -5239,6 +6060,21 @@ async function render(el, arg) {
       return render(el);
     }
     if (act === 'newpreset') return editPreset(null, () => render(el));
+    if (act === 'build') return MB.openBuilder({ date });
+    if (act === 'meal' || act === 'mealadd') {
+      const m = meals.find((x) => x.id === Number(btn.dataset.id));
+      if (!m) return render(el);
+      if (act === 'meal') return MB.openBuilder({ meal: m, date });
+      const items = JSON.parse(JSON.stringify(m.items || []));
+      await MB.refreshItems(items);
+      const t = MB.sumItems(items);
+      await put('foodEntries', {
+        date, time: nowTime(), name: m.name, kcal: n0(t.kcal), protein: Math.round(t.protein * 10) / 10,
+        carbs: Math.round(t.carbs * 10) / 10, fat: Math.round(t.fat * 10) / 10, presetId: null, mealId: m.id,
+        parts: MB.partsOf(items),
+      });
+      return render(el);
+    }
     if (act === 'repeat') {
       const prev = await getAllByIndex('foodEntries', 'date', addDays(date, -1));
       const k = prev.reduce((a, y) => a + (y.kcal || 0), 0);
@@ -5253,7 +6089,9 @@ async function render(el, arg) {
         if (!a) return;
         if (a === 'cancel') return close();
         if (a === 'yes') {
-          for (const y of prev) await log({ name: y.name, kcal: y.kcal, protein: y.protein, carbs: y.carbs, fat: y.fat, presetId: y.presetId });
+          for (const y of prev) {
+            await put('foodEntries', { date, time: nowTime(), name: y.name || '', kcal: y.kcal || 0, protein: y.protein || 0, carbs: y.carbs || 0, fat: y.fat || 0, presetId: y.presetId ?? null, ...(y.mealId ? { mealId: y.mealId } : {}), ...(y.parts ? { parts: y.parts } : {}) });
+          }
           close();
           render(el);
         }
@@ -5285,7 +6123,9 @@ const read = (root) => ({
 async function editEntry(row, done) {
   const t = await targetFor(row.date || dateStr());
   const { root, close } = openSheet(`
-    <h2>Edit entry</h2>${fields(row)}
+    <h2>Edit entry</h2>
+    ${row.parts && row.parts.length ? `<div class="small muted" style="line-height:1.45">Made from: ${row.parts.map(esc).join(', ')}</div>` : ''}
+    ${fields(row)}
     <div id="e-judge">${judgeBox(judgeFood(row, t))}</div>
     <button class="btn" data-act="save">Save</button>
     <button class="btn secondary" data-act="delete" style="color:var(--warn)">Delete entry</button>
@@ -5364,7 +6204,7 @@ async function renderReview(el) {
   const seg = (list, key, val) => list.map(([v, l]) => `<button class="seg ${val === v ? 'on' : ''}" data-set="${key}" data-v="${v}">${l}</button>`).join('');
   el.innerHTML = `
     <a class="back" href="#/food">Food</a>
-    <div class="header"><h1>Review foods</h1></div>
+    <div class="header"><h1>Review foods</h1><a class="helpbtn" href="#/help/food" aria-label="Help">?</a></div>
     <div class="small muted" style="margin:-4px 4px 12px">Each food is judged against your own daily goals, mainly protein per calorie.</div>
     <div class="segs" style="margin-bottom:8px">${seg([['food', 'By food'], ['day', 'By day']], 'mode', rv.mode)}</div>
     <div class="segs" style="margin-bottom:8px">${seg(RANGES, 'range', rv.range)}</div>
@@ -5519,7 +6359,7 @@ const weekTicks = (weeks) => {
 
 async function render(el) {
   const head = `
-    <div class="header"><h1>Progress</h1></div>
+    <div class="header"><h1>Progress</h1><a class="helpbtn" href="#/help/progress" aria-label="Help">?</a></div>
     <div class="segs" style="margin-bottom:12px">
       ${['lifts', 'body', 'food'].map((s) => `<button class="seg ${seg === s ? 'on' : ''}" data-act="seg" data-s="${s}">${s[0].toUpperCase() + s.slice(1)}</button>`).join('')}
     </div>`;
@@ -5749,6 +6589,7 @@ const { targetFor } = __m['js/stats.js'];
 const { exportAll, countsOf, importAll, resetAll, resetProgress, csvOf, shareOrDownload, exportJsonFile } = __m['js/backup.js'];
 const NT = __m['js/notify.js'];
 const { bodyProfile, fmtHeight, openBodySheet } = __m['js/body.js'];
+const EX = __m['js/extras.js'];
 
 // Notifications card. Shared with the quick setup.
 function notifyCardBody(perm, on) {
@@ -5847,16 +6688,32 @@ async function render(el) {
   }
 
   const miniNames = (await miniSlots(dayList[0] ? dayList[0].key : 'mon')).map((m) => m.name);
+  const extrasOn = [];
+  for (const x of EX.EXTRAS) extrasOn.push([x, await EX.extraOn(x.key)]);
   const seg = (name, val, label, cur) => `<button class="seg ${val === cur ? 'on' : ''}" data-act="${name}" data-val="${val}">${label}</button>`;
 
   el.innerHTML = `
     <a class="back" href="#/today">Back</a>
-    <div class="header"><h1>Settings</h1></div>
+    <div class="header"><h1>Settings</h1><a class="helpbtn" href="#/help/settings" aria-label="Help">?</a></div>
 
     <a class="card linkcard" href="#/changes" style="display:flex;align-items:center;justify-content:space-between">
       <div><h3 style="margin:0">What's new</h3><div class="small muted" style="margin-top:4px">Every update and fix, newest first</div></div>
       <span class="muted" style="font-size:calc(22px * var(--fs, 1))">&rsaquo;</span>
     </a>
+
+    <div class="card">
+      <h3>Extras</h3>
+      <div class="small muted" style="line-height:1.45">Turn on the extras you want. They stay off until you do.</div>
+      ${extrasOn.map(([x, on]) => `
+        <label class="check-line extra"><input type="checkbox" data-extra="${x.key}" ${on ? 'checked' : ''}>
+          <span><b>${esc(x.title)}</b><span class="small muted" style="display:block;margin-top:2px;line-height:1.4">${esc(x.text)}</span></span></label>
+        ${x.key === 'extraReport' && on ? '<a class="link" href="#/report" style="display:block;line-height:44px;text-decoration:none">Open the report card</a>' : ''}`).join('')}
+    </div>
+
+    <div class="grid2" style="margin-bottom:12px">
+      <a class="card linkcard" href="#/help/start" style="margin:0"><h3 style="margin:0">Help</h3><div class="small muted" style="margin-top:4px">How the app works</div></a>
+      <a class="card linkcard" href="#/privacy" style="margin:0"><h3 style="margin:0">Your data</h3><div class="small muted" style="margin-top:4px">Privacy and safety</div></a>
+    </div>
 
     <div class="card">
       <h3>When to move up</h3>
@@ -6052,6 +6909,7 @@ async function render(el) {
   };
   el.onchange = async (e) => {
     if (e.target.dataset.ts) { await setSetting('textSize', applyTextSize(e.target.value)); return; }
+    if (e.target.dataset.extra) { await setSetting(e.target.dataset.extra, e.target.checked); return render(el); }
     if (e.target.dataset.act === 'water') { await setSetting('waterOn', e.target.checked); return; }
     if (e.target.dataset.act === 'autoprotein') { await setSetting('autoProtein', e.target.checked); await rebaseline(); return render(el); }
     if (e.target.dataset.act === 'autokcal') { await setSetting('autoKcal', e.target.checked); await rebaseline(); return render(el); }
@@ -6376,8 +7234,12 @@ const setup = __m['js/screens/setup.js'];
 const goal = __m['js/screens/goal.js'];
 const GP = __m['js/goalplan.js'];
 const changes = __m['js/changelog.js'];
+const EX = __m['js/extras.js'];
+const report = { render: EX.renderReport };
+const help = { render: EX.renderHelp };
+const privacy = { render: EX.renderPrivacy };
 
-const ROUTES = { goal, today, workout, food, weight, progress, settings, setup, changes };
+const ROUTES = { goal, today, workout, food, weight, progress, settings, setup, changes, report, help, privacy };
 const app = document.getElementById('app');
 
 // The update card goes right under the screen title.
@@ -6406,7 +7268,7 @@ async function route() {
   const tab = ROUTES[name] ? name : 'goal';
 
   document.querySelectorAll('#tabbar a').forEach((a) => {
-    a.classList.toggle('active', a.dataset.tab === (tab === 'settings' || tab === 'changes' ? 'today' : tab));
+    a.classList.toggle('active', a.dataset.tab === (['settings', 'changes', 'report', 'help', 'privacy'].includes(tab) ? 'today' : tab));
   });
 
   app.classList.toggle('has-bar', name === 'workout' && !!arg);

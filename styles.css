@@ -152,7 +152,7 @@ input, select, textarea {
 }
 
 /* ---------- Phase 2 ---------- */
-a.btn { display: block; }
+a.btn { display: flex; align-items: center; justify-content: center; text-decoration: none; text-align: center; }
 .chip {
   min-height: 36px; padding: 0 14px; border-radius: 999px;
   background: var(--raised); color: var(--accent-2);
@@ -372,3 +372,40 @@ details.more > summary { color: var(--accent-2); }
 }
 .setbtn svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .setbtn:active { background: var(--accent); color: var(--on-accent); }
+
+/* Help button in screen headers */
+.hbtns { display: flex; align-items: center; gap: 8px; }
+.helpbtn {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 44px; height: 44px; border-radius: 50%;
+  background: var(--raised); border: 1px solid var(--border);
+  color: var(--accent-2); text-decoration: none;
+  font-weight: 700; font-size: calc(20px * var(--fs));
+}
+.helpbtn:active { background: var(--accent); color: var(--on-accent); }
+.helpbody p { margin: 8px 0 0; line-height: 1.5; font-size: calc(15px * var(--fs)); }
+.helpbody a { color: var(--accent-2); }
+details.help > summary { font-size: calc(17px * var(--fs)); }
+
+/* Meal builder */
+.ing { padding: 10px 0; border-bottom: 1px solid var(--border); }
+.ing:last-child { border-bottom: 0; }
+.ingtop { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ingtop .link { min-height: 36px; flex: none; }
+.ingrow { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+.ingqty { width: 84px; flex: none; }
+.ingunit { flex: none; width: auto; min-width: 84px; padding: 0 8px; }
+.ingmac { flex: 1; text-align: right; color: var(--muted); font-size: calc(14px * var(--fs)); white-space: nowrap; }
+.mealrow { gap: 10px; }
+.mealopen { flex: 1; text-align: left; background: none; border: 0; color: inherit; padding: 0; min-height: 44px; font: inherit; }
+
+/* Extras and the report card */
+.check-line.extra { align-items: flex-start; }
+.check-line.extra input { margin-top: 3px; }
+.grade {
+  width: 72px; height: 72px; flex: none; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  border: 3px solid var(--accent); color: var(--accent);
+  font-size: calc(36px * var(--fs)); font-weight: 800;
+}
+.grade.small { width: 48px; height: 48px; font-size: calc(24px * var(--fs)); border-width: 2px; }

@@ -2,6 +2,21 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v38",
+      "date": "2026-12-01",
+      "title": "Build meals, report card and help",
+      "items": [
+        { "type": "new", "text": "Food has Build a meal. Add each part of something you made, type how much, and the app adds up calories, protein, carbs and fat for you." },
+        { "type": "new", "text": "Built in foods with USDA numbers, like bottom round steak, chicken breast, rice, eggs and mayo. Weigh in grams, ounces or pounds, or count in cups, tbsp or eggs. Raw and cooked meat are listed apart." },
+        { "type": "new", "text": "Add a food from its nutrition label once, and next time you only type how much. They live in My foods." },
+        { "type": "new", "text": "Type it in adds a line with numbers you already know, like 2 slices of bread at 140 kcal." },
+        { "type": "new", "text": "Saved meals. Tap one to change the amounts before logging, or tap Add to log it as saved." },
+        { "type": "new", "text": "Settings has a new Extras card. The first extra is the Sunday report card: a grade for your week with what went well and what to work on." },
+        { "type": "new", "text": "A question mark at the top of each screen opens help for that screen." },
+        { "type": "new", "text": "Your data, in Settings, explains in plain words where your data lives and who can see it." }
+      ]
+    },
+    {
       "version": "v37",
       "date": "2026-12-01",
       "title": "Random theme",
