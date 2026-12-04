@@ -223,7 +223,25 @@ async def t_backup_roundtrip(app):
     check(len(after['foodEntries']) == 1, 'backup brings food entries back')
     await app.close('backup')
 
-TESTS = [t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
+async def t_organize(app):
+    pg = await app.open(when=WEDNESDAY, hash='#/workout')
+    db = await pg.evaluate(DB_DUMP)
+    legs = next(s for s in db['planSlots'] if s['id'] == 'wed_dbRdl')
+    await pg.evaluate(db_put('planSlots', [{**legs, 'order': 99}]))  # as if it had just been added
+    await app.go('#/workout/wed')
+    await pg.click('[data-act="organize"]'); await pg.wait_for_timeout(300)
+    await pg.click('.sheet [data-act="save"]'); await pg.wait_for_timeout(500)
+    check('Romanian' in await pg.locator('#cards > *').first.inner_text(), 'organize moves legs to the top of the open workout')
+    db = await pg.evaluate(DB_DUMP)
+    wed = sorted((s for s in db['planSlots'] if s['day'] == 'wed'), key=lambda s: s['order'])
+    check(len(wed) == 13 and wed[-1]['exerciseId'] == 'cableCrunch', 'organize keeps every exercise and ends on abs')
+    await app.go('#/workout')
+    check(await pg.locator('[data-act="organize"]').count() == 3, 'every day has an organize button')
+    await pg.locator('[data-act="organize"]').nth(1).click(); await pg.wait_for_timeout(300)
+    check('already in order' in await pg.inner_text('.sheet'), 'an organized day says so')
+    await app.close('organize')
+
+TESTS = [t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
          t_report_midweek, t_broken_card_isolated, t_backup_roundtrip]
 
 async def main():

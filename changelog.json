@@ -2,6 +2,15 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v41",
+      "date": "2026-12-04",
+      "title": "Organize your workout days",
+      "items": [
+        { "type": "new", "text": "Each day on the Workout tab has an Organize exercises button. It puts legs first, then big lifts, smaller lifts, arms, forearms and abs. You see the new order before you save it." },
+        { "type": "new", "text": "The same button is at the top of an open workout, so an exercise you just added can move off the bottom." }
+      ]
+    },
+    {
       "version": "v40",
       "date": "2026-12-01",
       "title": "Safer app and a problem log",

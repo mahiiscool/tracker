@@ -3962,6 +3962,75 @@ return { createExercise, addSlot, removeSlot, moveSlot, openAddExercise, openEdi
 })();
 
 /* ===== js/screens/workout.js ===== */
+__m['js/organize.js'] = (function () {
+// Sorts one day into a sensible lifting order: legs, big lifts, smaller lifts, arms, forearms, abs, cardio.
+const { getAllByIndex, putMany } = __m['js/db.js'];
+const { DAY_NAMES } = __m['js/seed.js'];
+const { esc, openSheet } = __m['js/ui.js'];
+
+const GROUPS = ['Legs', 'Big lift', 'Chest and back', 'Shoulders', 'Other', 'Arms', 'Forearms', 'Abs', 'Cardio'];
+// First match wins, so the more specific names come first.
+const RULES = [
+  ['Abs', /plank|crunch|knee raise|leg raise|sit ?up|\babs?\b|dead ?bug|russian twist|hollow|wood ?chop|pallof/],
+  ['Forearms', /wrist|reverse curl|forearm|gripper|hand grip|farmer/],
+  ['Legs', /\bleg|squat|dead ?lift|\brdl\b|lunge|calf|calves|hip thrust|glute|adductor|abductor|hamstring|\bquad|step ?up/],
+  ['Cardio', /cardio|stair|treadmill|\bbike\b|cycling|elliptical|\brun|walk|rowing machine/],
+  ['Shoulders', /lateral raise|side raise|front raise|rear delt|reverse pec|reverse fly|face ?pull|shrug|upright row/],
+  ['triceps', /push ?down|tricep|skull|kick ?back/],
+  ['biceps', /curl|bicep/],
+  ['Chest and back', /\bfly|flye|pec ?deck|pull ?over|straight arm/],
+  ['Big lift', /press|bench|\bdips?\b|push ?up|pull ?up|chin ?up|pull ?down|\brows?\b/],
+];
+
+function groupOf(name) {
+  const n = String(name || '').toLowerCase().replace(/-/g, ' ');
+  const hit = RULES.find(([, re]) => re.test(n));
+  return hit ? hit[0] : 'Other';
+}
+
+// Slots in their current order go in, the organized order comes out. Ties keep your order.
+function organized(slots, exercises) {
+  const items = slots.map((slot) => {
+    const ex = exercises.get(slot.exerciseId);
+    let g = groupOf(slot.label);
+    if (g === 'Other' && ex) g = groupOf(ex.name);
+    const arm = g === 'biceps' || g === 'triceps' ? g : null;
+    return { slot, arm, group: arm ? 'Arms' : g };
+  });
+  const out = [];
+  for (const g of GROUPS) {
+    const list = items.filter((x) => x.group === g);
+    if (g !== 'Arms' || !list.length) { out.push(...list); continue; }
+    // Take turns between biceps and triceps so one rests while the other works.
+    const a = list.filter((x) => x.arm === list[0].arm);
+    const b = list.filter((x) => x.arm !== list[0].arm);
+    for (let i = 0; i < Math.max(a.length, b.length); i++) out.push(...[a[i], b[i]].filter(Boolean));
+  }
+  return out;
+}
+
+async function openOrganize(day, exercises, done) {
+  const slots = (await getAllByIndex('planSlots', 'day', day)).sort((a, b) => a.order - b.order);
+  const next = organized(slots, exercises);
+  const same = next.every((x, i) => x.slot.id === slots[i].id);
+  const { root, close } = openSheet(`
+    <h2>Organize ${DAY_NAMES[day]}</h2>
+    <p class="muted small">${same ? 'This day is already in order.' : 'Legs first, then big lifts, smaller lifts, arms, forearms and abs. Your sets and history stay the same.'}</p>
+    ${next.map((x, i) => `<div class="row orgrow"><div class="name">${i + 1}. ${esc(x.slot.label)}</div><div class="scheme">${x.group}</div></div>`).join('')}
+    ${same ? '' : '<button class="btn" data-act="save">Use this order</button>'}
+    <button class="btn secondary" data-act="cancel">${same ? 'Close' : 'Cancel'}</button>`);
+  root.addEventListener('click', async (e) => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'cancel') return close();
+    if (act !== 'save') return;
+    await putMany('planSlots', next.map((x, i) => ({ ...x.slot, order: i })));
+    close();
+    done();
+  });
+}
+
+return { groupOf, organized, openOrganize };
+})();
 __m['js/screens/workout.js'] = (function () {
 // Workout tab: week overview with targets, the live session screen, and the finish summary.
 const { getAll, getAllByIndex, put, remove, getSetting, setSetting, dateStr, dayKey, weekStart, parseDate } = __m['js/db.js'];
@@ -3970,6 +4039,7 @@ const { loadPlan, loadHistory, weekTargets, ensureWeekTargets, refreshTargets, i
 const { workingWeight, stepWeight, nextTarget, findBests } = __m['js/progression.js'];
 const { esc, fmtW, fmtDate, openSheet, CHECK, addDays } = __m['js/ui.js'];
 const { openAddExercise, removeSlot } = __m['js/plan.js'];
+const { openOrganize } = __m['js/organize.js'];
 const { openSkipSheet, undoSkip, miniSlots } = __m['js/skip.js'];
 
 let S = null;          // live session state
@@ -4211,6 +4281,7 @@ async function renderList(el, dayList) {
         <h3>${DAY_NAMES[d]}${d === today ? ', today' : ''}</h3>
         <h2>${esc(info.title)}</h2>
         <div class="muted small">${esc(info.subtitle || '')}${st.text ? ', ' + st.text : ''}</div>
+        ${daySlots.length > 1 ? `<button class="btn secondary" data-act="organize" data-day="${d}">Organize exercises</button>` : ''}
         <a class="btn ${d === today ? '' : 'secondary'}" href="#/workout/${sess ? sess.day : d}" style="text-decoration:none;text-align:center;line-height:52px">${st.label}</a>
         ${!sess ? `<a class="link" href="#/workout/${d}?combine" style="display:block;text-align:center;line-height:44px;text-decoration:none">Combine with another day</a>` : ''}
         ${opened.some((s) => daysOf(s).includes(d)) ? `<button class="link" data-act="resetday" data-day="${d}" style="display:block;margin:0 auto">Reset this day</button>` : ''}
@@ -4229,6 +4300,8 @@ async function renderList(el, dayList) {
   `;
 
   el.onclick = async (e) => {
+    const ob = e.target.closest('[data-act="organize"]');
+    if (ob) return openOrganize(ob.dataset.day, exercises, () => renderList(el, dayList));
     const rb = e.target.closest('[data-act="resetday"]');
     if (rb) return openResetDay(rb.dataset.day, opened.filter((s) => daysOf(s).includes(rb.dataset.day)), ws, () => renderList(el, dayList));
     const btn = e.target.closest('[data-act="target"]');
@@ -4433,6 +4506,7 @@ function draw() {
     <a class="back" href="#/workout">Workout</a>
     <div class="header"><h1>${S.session.mini ? 'Mini workout' : esc(plan.title)}</h1><button class="chip" data-act="rest-cycle">${restLabel()}</button></div>
     <p class="sub">${S.session.mini ? `Instead of ${esc(plan.title)}${S.session.skipReason ? ', skipped: ' + esc(S.session.skipReason) : ''}` : esc(plan.subtitle)}${S.baseline ? '. Baseline week, log what you lift.' : ''}</p>
+    ${!S.session.mini && !S.session.comboDays && slots.length > 1 ? '<button class="btn secondary" data-act="organize">Organize exercises</button>' : ''}
     ${slots.length ? '' : '<div class="card"><h2>No exercises yet</h2><div class="muted">Add your first exercise below.</div></div>'}
     <div id="cards">${slots.map(cardHtml).join('')}</div>
     ${S.session.mini ? '' : '<button class="btn secondary" data-act="addex">Add exercise</button>'}
@@ -4790,6 +4864,12 @@ async function onClick(e) {
     await removeSlot(slot.id);
     S.slots = S.slots.filter((x) => x.id !== slot.id);
     return draw();
+  }
+  if (act === 'organize') {
+    return openOrganize(S.day, S.exercises, async () => {
+      S.slots = slotsFor(S.session, (await loadPlan()).slots);
+      draw();
+    });
   }
   if (act === 'addex') {
     return openAddExercise(S.day, async () => {
