@@ -352,7 +352,21 @@ async function migratePlan() {
   await setSetting('planVersion', PLAN_VERSION);
 }
 
-return { PLAN, HISTORY, DAY_ORDER, getDays, DAY_NAMES, PRESETS, NUTRITION, PLAN_VERSION, buildPlan, seedIfEmpty, migratePlan };
+// Plank and other holds switch to seconds. Runs once. Also drops the old "seconds go in the reps field" note.
+async function migrateTimed() {
+  if (await getSetting('timedV1', false)) return;
+  const { isTimed } = __m['js/progression.js'];
+  for (const e of await getAll('exercises')) {
+    if ((e.timed === undefined || e.timed === null) && isTimed(e)) await put('exercises', { ...e, timed: true });
+  }
+  const old = /Seconds go in the reps field\.?\s*/i;
+  for (const sl of await getAll('planSlots')) {
+    if (sl.notes && old.test(sl.notes)) await put('planSlots', { ...sl, notes: sl.notes.replace(old, '').trim() });
+  }
+  await setSetting('timedV1', true);
+}
+
+return { migrateTimed, PLAN, HISTORY, DAY_ORDER, getDays, DAY_NAMES, PRESETS, NUTRITION, PLAN_VERSION, buildPlan, seedIfEmpty, migratePlan };
 })();
 
 /* ===== js/progression.js ===== */
@@ -367,6 +381,15 @@ __m['js/progression.js'] = (function () {
 
 const EPS = 0.001;
 const round = (x) => Math.round(x * 100) / 100;
+
+// Timed holds like plank are logged in seconds. An exercise can be marked timed in its edit sheet,
+// and names like plank are treated as timed until you choose.
+const TIMED_NAME = /plank|wall sit|dead hang|hollow hold|\bhold\b/i;
+function isTimed(ex) {
+  if (!ex) return false;
+  if (ex.timed !== undefined && ex.timed !== null) return !!ex.timed;
+  return TIMED_NAME.test(ex.name || '');
+}
 
 function sortedLadder(ex) {
   return (ex.weightLadder || []).map(Number).filter((n) => !Number.isNaN(n)).sort((a, b) => a - b);
@@ -486,6 +509,12 @@ function nextTarget({ slot, ex, lastSets, prevSets = [], rule = 'first' }) {
   // Then put them in most to least order, so one odd session does not carry forward.
   const base = nonIncreasing(Array.from({ length: n }, (_, i) => (atW[i] ? atW[i].reps : lastKnown)));
 
+  // Timed holds: every set goes up by the step (seconds). There is no cap, the range is just a start.
+  if (isTimed(ex)) {
+    const step = ex.increment || 5;
+    return result(weightOut, base.map((r) => r + step), null, '');
+  }
+
   // Bodyweight to failure: last total plus 2, filled from the first set forwards.
   if (slot.amrap) {
     const reps = spreadExtras(base, 2);
@@ -559,7 +588,7 @@ function findBests(today, prior, kind) {
 // Estimated one rep max (Epley). Used by the charts later.
 function epley(w, r) { return w * (1 + r / 30); }
 
-return { sortedLadder, stepWeight, workingWeight, topHit, stalled, nonIncreasing, nextTarget, firstTarget, findBests, epley };
+return { isTimed, sortedLadder, stepWeight, workingWeight, topHit, stalled, nonIncreasing, nextTarget, firstTarget, findBests, epley };
 })();
 
 /* ===== js/ui.js ===== */
@@ -947,7 +976,7 @@ return { supported, permission, dueItems, refreshBadge, enable, disable, sendTes
 __m['js/targets.js'] = (function () {
 // Data access for workouts: history, weekly target snapshots and the baseline week.
 const { getAll, getAllByIndex, put, putMany, remove, getSetting, weekStart, parseDate } = __m['js/db.js'];
-const { nextTarget, firstTarget } = __m['js/progression.js'];
+const { nextTarget, firstTarget, isTimed } = __m['js/progression.js'];
 const { addDays } = __m['js/ui.js'];
 
 const DAY_ORDER = { mon: 0, tue: 1, wed: 2, thu: 3, fri: 4, sat: 5, sun: 6 };
@@ -1109,9 +1138,10 @@ async function saveTarget(ws, slot, { targetWeight, targetReps }, applyToOthers 
 function targetText(row, slot, ex) {
   if (!row) return null;
   const unit = ex.kind === 'assisted' ? 'lb assist' : 'lb';
-  if (row.targetWeight == null && ex.kind !== 'bodyweight') return `Pick a weight for ${slot.repMin} to ${slot.repMax} reps`;
+  const timed = isTimed(ex);
+  if (row.targetWeight == null && ex.kind !== 'bodyweight' && !timed) return `Pick a weight for ${slot.repMin} to ${slot.repMax} reps`;
   const w = row.targetWeight == null || (ex.kind === 'bodyweight' && !row.targetWeight) ? '' : `${Math.round(row.targetWeight * 100) / 100} ${unit}`;
-  const reps = row.targetReps ? row.targetReps.join(' / ') : `${slot.repMin} to ${slot.repMax} reps`;
+  const reps = row.targetReps ? row.targetReps.map((n) => (timed ? `${n}s` : n)).join(' / ') : `${slot.repMin} to ${slot.repMax} ${timed ? 'sec' : 'reps'}`;
   return w ? `${w}, ${reps}` : reps;
 }
 
@@ -3759,6 +3789,7 @@ return { render };
 
 /* ===== js/plan.js ===== */
 __m['js/plan.js'] = (function () {
+const { isTimed } = __m['js/progression.js'];
 // Plan editing: add, remove, reorder and create exercises. Used by Settings and by the session screen.
 const { getAll, getAllByIndex, put, putMany, remove } = __m['js/db.js'];
 const { DAY_NAMES } = __m['js/seed.js'];
@@ -3768,9 +3799,9 @@ const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g
 const num = (v) => { const x = parseFloat(String(v).replace(',', '.')); return Number.isNaN(x) ? null : x; };
 const int = (v) => { const x = parseInt(v, 10); return Number.isNaN(x) ? null : x; };
 
-async function createExercise({ name, kind = 'weighted', increment = 5, weightLadder = null }) {
+async function createExercise({ name, kind = 'weighted', increment = 5, weightLadder = null, timed = false }) {
   const id = `${slug(name)}_${Math.random().toString(36).slice(2, 6)}`;
-  const ex = { id, name, kind, increment, weightLadder, notes: '', custom: true };
+  const ex = { id, name, kind, increment, weightLadder, notes: '', custom: true, timed };
   await put('exercises', ex);
   return ex;
 }
@@ -3830,13 +3861,14 @@ async function openAddExercise(day, onDone) {
           <option value="bodyweight">Bodyweight</option>
           <option value="assisted">Assisted (lower is better)</option>
         </select></label>
-      <label class="field">Step size lb when you move up<input id="n-inc" inputmode="decimal" value="5"></label>
+      <label class="check-line"><input type="checkbox" id="n-timed"> Timed hold, log seconds (plank, wall sit)</label>
+      <label class="field">Step size when you move up (lb, or seconds for a timed hold)<input id="n-inc" inputmode="decimal" value="5"></label>
       <label class="field">Weight stack, optional (for example 33, 38, 44)<input id="n-ladder"></label>
     </div>
     <div class="grid3">
       <label class="field">Sets<input id="a-sets" inputmode="numeric" value="3"></label>
-      <label class="field">Reps from<input id="a-min" inputmode="numeric" value="8"></label>
-      <label class="field">Reps to<input id="a-max" inputmode="numeric" value="12"></label>
+      <label class="field">Reps or seconds from<input id="a-min" inputmode="numeric" value="8"></label>
+      <label class="field">Reps or seconds to<input id="a-max" inputmode="numeric" value="12"></label>
     </div>
     <label class="field">Starting weight, optional<input id="a-start" inputmode="decimal"></label>
     <label class="check-line"><input type="checkbox" id="a-amrap"> Take every set to failure (AMRAP)</label>
@@ -3885,7 +3917,7 @@ async function openAddExercise(day, onDone) {
       const ladder = q('#n-ladder').value.split(/[,\s]+/).map(num).filter((n) => n !== null);
       ex = await createExercise({
         name, kind: q('#n-kind').value, increment: num(q('#n-inc').value) || 5,
-        weightLadder: ladder.length ? ladder : null,
+        weightLadder: ladder.length ? ladder : null, timed: q('#n-timed').checked,
       });
     }
     const slot = await addSlot(day, ex, {
@@ -3904,16 +3936,17 @@ function openEditSlot(slot, ex, onDone, siblings = []) {
     <label class="field">Name on this day<input id="e-label" value="${esc(slot.label)}"></label>
     <div class="grid3">
       <label class="field">Sets<input id="e-sets" inputmode="numeric" value="${slot.sets}"></label>
-      <label class="field">Reps from<input id="e-min" inputmode="numeric" value="${slot.repMin}"></label>
-      <label class="field">Reps to<input id="e-max" inputmode="numeric" value="${slot.repMax}"></label>
+      <label class="field">Reps or seconds from<input id="e-min" inputmode="numeric" value="${slot.repMin}"></label>
+      <label class="field">Reps or seconds to<input id="e-max" inputmode="numeric" value="${slot.repMax}"></label>
     </div>
+    <label class="check-line"><input type="checkbox" id="e-timed" ${isTimed(ex) ? 'checked' : ''}> Timed hold, log seconds</label>
     <label class="check-line"><input type="checkbox" id="e-amrap" ${slot.amrap ? 'checked' : ''}> Take every set to failure (AMRAP)</label>
     <label class="check-line"><input type="checkbox" id="e-half" ${slot.partialsOnLastSet ? 'checked' : ''}> Half reps on the last set</label>
     <label class="field">Starting weight, used when there is no history
       <input id="e-start" inputmode="decimal" value="${fmtW(slot.startWeight)}"></label>
     ${siblings.length ? `<label class="check-line"><input type="checkbox" id="e-all" checked> Use the same sets, reps and starting weight on the other ${siblings.length === 1 ? 'day' : 'days'} this exercise appears</label>` : ''}
     <div class="muted small" style="margin-top:14px">Step size and weight stack belong to the exercise, so they apply on every day it appears.</div>
-    <label class="field">Step size lb<input id="e-inc" inputmode="decimal" value="${fmtW(ex.increment)}"></label>
+    <label class="field">Step size (lb, or seconds for a timed hold)<input id="e-inc" inputmode="decimal" value="${fmtW(ex.increment)}"></label>
     <label class="field">Weight stack, optional (for example 33, 38, 44)
       <input id="e-ladder" value="${esc((ex.weightLadder || []).join(', '))}"></label>
     <button class="btn" data-act="save">Save</button>
@@ -3951,7 +3984,7 @@ function openEditSlot(slot, ex, onDone, siblings = []) {
           });
         }
       }
-      await put('exercises', { ...ex, increment: num(q('#e-inc').value) || ex.increment, weightLadder: ladder.length ? ladder : null });
+      await put('exercises', { ...ex, timed: q('#e-timed').checked, increment: num(q('#e-inc').value) || ex.increment, weightLadder: ladder.length ? ladder : null });
       close();
       onDone();
     }
@@ -4036,7 +4069,8 @@ __m['js/screens/workout.js'] = (function () {
 const { getAll, getAllByIndex, put, remove, getSetting, setSetting, dateStr, dayKey, weekStart, parseDate } = __m['js/db.js'];
 const { getDays, DAY_NAMES } = __m['js/seed.js'];
 const { loadPlan, loadHistory, weekTargets, ensureWeekTargets, refreshTargets, isBaselineWeek, saveTarget, getRule, targetText, syncWeightToSiblings } = __m['js/targets.js'];
-const { workingWeight, stepWeight, nextTarget, findBests } = __m['js/progression.js'];
+const { workingWeight, stepWeight, nextTarget, findBests, isTimed } = __m['js/progression.js'];
+const fmtRep = (ex, n) => (isTimed(ex) ? `${n}s` : `${n}`);
 const { esc, fmtW, fmtDate, openSheet, CHECK, addDays } = __m['js/ui.js'];
 const { openAddExercise, removeSlot } = __m['js/plan.js'];
 const { openOrganize } = __m['js/organize.js'];
@@ -4273,7 +4307,7 @@ async function renderList(el, dayList) {
             <div class="meta">${esc(txt)}</div>
             <div>${flag}</div>
           </div>
-          <div class="scheme">${s.sets} x ${s.repMin} to ${s.repMax}</div>
+          <div class="scheme">${s.sets} x ${s.repMin} to ${s.repMax}${isTimed(ex) ? ' sec' : ''}</div>
         </button>`;
     }).join('');
     return `
@@ -4381,7 +4415,7 @@ function openOverride(slot, ex, row, ws, done, hasSiblings = false) {
     <div class="muted small">Week of ${fmtDate(ws)}. What you save here replaces the target.</div>
     ${showW ? `<label class="field">${ex.kind === 'assisted' ? 'Assist lb' : 'Weight lb'}
       <input id="ow" inputmode="decimal" value="${fmtW(row ? row.targetWeight : '')}"></label>` : ''}
-    <label class="field">Reps for each set
+    <label class="field">${isTimed(ex) ? 'Seconds' : 'Reps'} for each set
       <div class="reprow">${repInputs}</div></label>
     ${hasSiblings ? '<label class="check-line"><input type="checkbox" id="o-all" checked> Use the same for the other days this exercise appears</label>' : ''}
     ${drop}
@@ -4530,7 +4564,7 @@ function draw() {
 }
 
 function moveUpBanner(slot, ex, rows) {
-  if (S.rule !== 'first') return null;
+  if (S.rule !== 'first' || isTimed(ex)) return null;
   for (const r of rows) {
     if (!r.completed || !(r.reps > 0) || r.reps < slot.repMax) continue;
     const w = r.weight ?? 0;
@@ -4573,7 +4607,7 @@ function cardHtml(slot) {
 
   const last = lastEntry(slot.exerciseId);
   const lastLine = last
-    ? `Last: ${last.sets.map((s) => (s.weight ? `${fmtW(s.weight)} x ${s.reps}` : `${s.reps}`) + (s.failure ? ' F' : '')).join(', ')} (${fmtDate(last.session.date)})`
+    ? `Last: ${last.sets.map((s) => (s.weight ? `${fmtW(s.weight)} x ${fmtRep(ex, s.reps)}` : fmtRep(ex, s.reps)) + (s.failure ? ' F' : '')).join(', ')} (${fmtDate(last.session.date)})`
     : 'First time logging this one';
 
   let targetLine;
@@ -4594,7 +4628,7 @@ function cardHtml(slot) {
       <div class="setrow ${rowState(slot, ex, tgt, r, i)}" data-set="${r.id}">
         <div class="setnum">${r.setNumber}</div>
         ${showW ? `<input data-f="weight" inputmode="decimal" placeholder="lb" value="${fmtW(r.weight)}">` : '<div></div>'}
-        <input data-f="reps" inputmode="numeric" placeholder="${t || 'reps'}" value="${r.reps ?? ''}">
+        <input data-f="reps" inputmode="numeric" placeholder="${t || (isTimed(ex) ? 'sec' : 'reps')}" value="${r.reps ?? ''}">
         ${hasPartial ? (isLast ? `<input data-f="partials" inputmode="numeric" placeholder="half" value="${r.partials ?? ''}">` : '<div></div>') : ''}
         <button class="failbtn ${r.failure ? 'on' : ''}" data-act="fail" aria-pressed="${r.failure ? 'true' : 'false'}" aria-label="Set ${r.setNumber} went to failure">F</button>
         <button class="check" data-act="check" aria-label="Log set ${r.setNumber}">${CHECK}</button>
@@ -4620,14 +4654,14 @@ function cardHtml(slot) {
       <div class="exhead">
         <div>
           <h2>${esc(variant || slot.label)}</h2>
-          <div class="meta">${slot.sets} x ${slot.repMin} to ${slot.repMax}</div>
+          <div class="meta">${slot.sets} x ${slot.repMin} to ${slot.repMax}${isTimed(ex) ? ' sec' : ''}</div>
           <div>${badges}</div>
         </div>
         ${slot.variants ? `<button class="chip" data-act="swap" data-slot="${slot.id}">Swap</button>` : ''}
       </div>
       <div class="lines small"><div class="muted">${esc(lastLine)}</div><div>${targetLine}</div></div>
       ${slot.notes ? `<div class="small muted" style="margin-top:4px">${esc(slot.notes)}</div>` : ''}
-      <div class="colhead"><span></span><span>${showW ? wLabel : ''}</span><span>Reps</span>${hasPartial ? '<span>Half</span>' : ''}<span class="failhead">Fail</span><span></span></div>
+      <div class="colhead"><span></span><span>${showW ? wLabel : ''}</span><span>${isTimed(ex) ? 'Seconds' : 'Reps'}</span>${hasPartial ? '<span>Half</span>' : ''}<span class="failhead">Fail</span><span></span></div>
       ${setRows}
       ${banner}
       <div class="exfoot">
@@ -4677,7 +4711,8 @@ function refreshCard(slotId) {
 }
 
 function updateTotal() {
-  const total = S.sets.filter((r) => r.completed).reduce((a, r) => a + (r.reps || 0), 0);
+  // Seconds from timed holds are not reps, so they stay out of the rep total.
+  const total = S.sets.filter((r) => r.completed && !isTimed(S.exercises.get(r.exerciseId))).reduce((a, r) => a + (r.reps || 0), 0);
   const t = document.getElementById('reptotal');
   if (t) t.textContent = total;
 }
@@ -5022,15 +5057,15 @@ async function renderSummary(el, session) {
       continue;
     }
     const reps = mine.reduce((a, s) => a + s.reps, 0);
-    totalReps += reps;
+    if (!isTimed(ex)) totalReps += reps;
     if (ex.kind === 'weighted') volume += mine.reduce((a, s) => a + (s.weight || 0) * s.reps, 0);
     const goal = targets.get(slot.id) ? targets.get(slot.id).totalRepGoal : null;
     const cls = goal ? (reps >= goal ? 'ok' : 'low') : '';
     lines.push(`
       <div class="row">
         <div><div class="name">${esc(slot.label)}</div>
-          <div class="meta">${shown.map((s) => (s.reps == null ? (s.weight ? `${fmtW(s.weight)} x ?` : '?') : (s.weight ? `${fmtW(s.weight)} x ${s.reps}` : s.reps)) + (s.failure ? ' F' : '')).join(', ')}</div></div>
-        <div class="scheme ${cls}">${goal ? `${reps} / ${goal}` : reps}</div>
+          <div class="meta">${shown.map((s) => (s.reps == null ? (s.weight ? `${fmtW(s.weight)} x ?` : '?') : (s.weight ? `${fmtW(s.weight)} x ${fmtRep(ex, s.reps)}` : fmtRep(ex, s.reps))) + (s.failure ? ' F' : '')).join(', ')}</div></div>
+        <div class="scheme ${cls}">${goal ? `${reps} / ${goal}` : reps}${isTimed(ex) ? ' sec' : ''}</div>
       </div>`);
 
     const prior = (hist.byExercise.get(slot.exerciseId) || []).flatMap((h) => h.sets);
@@ -6500,6 +6535,7 @@ return { render };
 
 /* ===== js/screens/progress.js ===== */
 __m['js/screens/progress.js'] = (function () {
+const { isTimed } = __m['js/progression.js'];
 // Progress tab: Lifts, Body, Food.
 const { getAll, put, dateStr, weekStart, parseDate } = __m['js/db.js'];
 const { liftData, dailyWeights, waistEntries, foodTotals, targetFor } = __m['js/stats.js'];
@@ -6605,7 +6641,7 @@ async function liftsHtml() {
       .sort((a, b) => (b.session.date || '').localeCompare(a.session.date || ''));
 
     charts = `
-      <div class="card"><h3>Weekly reps and goal</h3>
+      <div class="card"><h3>Weekly ${isTimed(ex) ? 'seconds' : 'reps'} and goal</h3>
         ${chartSvg({ height: 170, xTicks: ticks, series: [
           { type: 'bars', color: COLORS.blue, points: bars },
           ...(goalPts.length ? [{ type: 'steps', color: COLORS.ok, name: 'Goal', points: goalPts }] : []),
@@ -6618,7 +6654,7 @@ async function liftsHtml() {
       ${ePts.length ? `<div class="card"><h3>Best estimated one rep max per week</h3>
         ${chartSvg({ height: 150, xTicks: ticks, series: [{ type: 'line', color: COLORS.ok, points: ePts }], fmt: autoFmt })}</div>` : ''}
       <div class="card"><h3>Every session</h3>
-        ${sess.map((s) => `<div class="row"><div>${fmtDate(s.session.date)}</div><div class="scheme" style="text-align:right">${s.sets.map((x) => (x.weight ? `${fmtW(x.weight)} x ${x.reps}` : x.reps)).join(', ')}</div></div>`).join('') || '<div class="muted small">No sessions yet.</div>'}
+        ${sess.map((s) => `<div class="row"><div>${fmtDate(s.session.date)}</div><div class="scheme" style="text-align:right">${s.sets.map((x) => (x.weight ? `${fmtW(x.weight)} x ${x.reps}` : (isTimed(ex) ? `${x.reps}s` : x.reps))).join(', ')}</div></div>`).join('') || '<div class="muted small">No sessions yet.</div>'}
       </div>`;
   }
 
@@ -6755,6 +6791,7 @@ return { render };
 
 /* ===== js/screens/settings.js ===== */
 __m['js/screens/settings.js'] = (function () {
+const { isTimed } = __m['js/progression.js'];
 const { getAll, getAllByIndex, put, count, getSetting, setSetting, dateStr, STORE_NAMES } = __m['js/db.js'];
 const { getDays, DAY_NAMES } = __m['js/seed.js'];
 const { rebaseline } = __m['js/autotargets.js'];
@@ -6842,10 +6879,10 @@ async function render(el) {
         <button class="row tap" data-act="edit" data-slot="${s.id}">
           <div style="text-align:left">
             <div class="name">${esc(s.label)}</div>
-            <div class="meta">${esc(weightLine(s, ex))}, step ${fmtW(ex.increment)} lb${esc(ladder)}</div>
+            <div class="meta">${esc(weightLine(s, ex))}, step ${fmtW(ex.increment)} ${isTimed(ex) ? 'sec' : 'lb'}${esc(ladder)}</div>
             <div>${badges(s)}</div>
           </div>
-          <div class="scheme">${s.sets} x ${s.repMin} to ${s.repMax}</div>
+          <div class="scheme">${s.sets} x ${s.repMin} to ${s.repMax}${isTimed(ex) ? ' sec' : ''}</div>
         </button>`;
     }).join('');
     planHtml += `
@@ -7420,7 +7457,7 @@ __m['js/app.js'] = (function () {
 // Router, tab bar and boot.
 const { openDB, getSetting, setSetting, dateStr } = __m['js/db.js'];
 const { esc, applyFont, applyTheme, applyTextSize } = __m['js/ui.js'];
-const { seedIfEmpty, migratePlan } = __m['js/seed.js'];
+const { seedIfEmpty, migratePlan, migrateTimed } = __m['js/seed.js'];
 const { ensureWeekTargets } = __m['js/targets.js'];
 const today = __m['js/screens/today.js'];
 const workout = __m['js/screens/workout.js'];
@@ -7518,6 +7555,7 @@ async function boot() {
     applyTextSize(await getSetting('textSize', 100));
     await seedIfEmpty();
     await migratePlan();
+    await migrateTimed();
     await ensureWeekTargets();
     await GP.ensureGoalPlan();
     // Ask the browser not to evict our data.

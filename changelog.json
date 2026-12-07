@@ -2,6 +2,16 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v42",
+      "date": "2026-12-07",
+      "title": "Plank in seconds",
+      "items": [
+        { "type": "new", "text": "Timed holds like plank are now logged in seconds. The column says Seconds, the card says 2 x 30 to 60 sec, and last time and targets show a small s, like 60s." },
+        { "type": "new", "text": "Next week's plank target goes up by the step size on every set, 5 seconds by default. There is no cap at the top of the range, so you can keep going past 60." },
+        { "type": "change", "text": "Seconds from timed holds no longer add to the Reps this session total. Plank and wall sit are switched to timed on their own. Any other exercise can be switched with the Timed hold box when you edit it." }
+      ]
+    },
+    {
       "version": "v41",
       "date": "2026-12-04",
       "title": "Organize your workout days",

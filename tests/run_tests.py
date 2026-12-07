@@ -241,7 +241,30 @@ async def t_organize(app):
     check('already in order' in await pg.inner_text('.sheet'), 'an organized day says so')
     await app.close('organize')
 
-TESTS = [t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
+async def t_timed(app):
+    pg = await app.open(when=WEDNESDAY, hash='#/workout')
+    await pg.evaluate(db_put('settings', [{'key': 'timedV1', 'value': False}]))  # as on a phone that has not updated yet
+    await pg.evaluate(db_put('exercises', [{'id': 'plank', 'name': 'Plank', 'kind': 'bodyweight', 'increment': 5, 'weightLadder': None, 'notes': ''}]))
+    await pg.evaluate(db_put('planSlots', [{'id': 'wed_plank', 'day': 'wed', 'order': 50, 'exerciseId': 'plank', 'label': 'Plank', 'sets': 2,
+        'repMin': 30, 'repMax': 60, 'amrap': False, 'partialsOnLastSet': False, 'defaultScheme': False, 'startWeight': None,
+        'variants': None, 'notes': 'Seconds go in the reps field. Squeeze glutes'}]))
+    await pg.reload(); await pg.wait_for_timeout(800)  # boot runs the update step
+    await app.go('#/workout/wed')
+    card = pg.locator('.ex[data-slot="wed_plank"]')
+    text = await card.inner_text()
+    check('2 x 30 to 60 sec' in text, 'plank card shows seconds in the scheme')
+    check('SECONDS' in text.upper() and 'REPS' not in text.upper().replace('REPS THIS', ''), 'plank column says Seconds')
+    check('Seconds go in the reps field' not in text, 'the old seconds in the reps note is removed')
+    check(await card.locator('[data-f="reps"]').first.get_attribute('placeholder') == 'sec', 'plank box says sec')
+    await card.locator('[data-f="reps"]').first.fill('45')
+    await card.locator('[data-act="check"]').first.click(); await pg.wait_for_timeout(300)
+    check((await pg.inner_text('#reptotal')).strip() == '0', 'plank seconds stay out of the rep total')
+    db = await pg.evaluate(DB_DUMP)
+    check(any(s['exerciseId'] == 'plank' and s['reps'] == 45 for s in db['sets']), 'plank saved as 45 seconds')
+    check(next(e for e in db['exercises'] if e['id'] == 'plank').get('timed') is True, 'plank is marked timed')
+    await app.close('timed')
+
+TESTS = [t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
          t_report_midweek, t_broken_card_isolated, t_backup_roundtrip]
 
 async def main():
