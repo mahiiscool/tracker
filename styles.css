@@ -169,6 +169,8 @@ details.targets summary { min-height: 44px; display: flex; align-items: center; 
 /* Session cards */
 .ex .exhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
 .ex .meta { color: var(--muted); font-size: calc(13px * var(--fs)); }
+.ex .seat { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--muted); font-size: calc(13px * var(--fs)); }
+.ex .seat input { width: 72px; min-height: 36px; padding: 4px 8px; font-size: 16px; }
 .ex .lines { margin-top: 8px; display: grid; gap: 2px; }
 .ex .tgt { color: var(--accent-2); font-weight: 600; }
 .colhead, .setrow { display: grid; grid-template-columns: 28px 1fr 1fr 38px 44px; gap: 8px; align-items: center; }

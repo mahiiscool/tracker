@@ -3949,6 +3949,8 @@ function openEditSlot(slot, ex, onDone, siblings = []) {
     <label class="field">Step size (lb, or seconds for a timed hold)<input id="e-inc" inputmode="decimal" value="${fmtW(ex.increment)}"></label>
     <label class="field">Weight stack, optional (for example 33, 38, 44)
       <input id="e-ladder" value="${esc((ex.weightLadder || []).join(', '))}"></label>
+    <label class="field">Seat setting, optional (for example 5)
+      <input id="e-seat" maxlength="12" value="${esc(ex.seat || '')}"></label>
     <button class="btn" data-act="save">Save</button>
     <div class="grid3" style="margin-top:8px">
       <button class="btn secondary" data-act="up" style="margin:0">Move up</button>
@@ -3984,7 +3986,7 @@ function openEditSlot(slot, ex, onDone, siblings = []) {
           });
         }
       }
-      await put('exercises', { ...ex, timed: q('#e-timed').checked, increment: num(q('#e-inc').value) || ex.increment, weightLadder: ladder.length ? ladder : null });
+      await put('exercises', { ...ex, seat: q('#e-seat').value.trim(), timed: q('#e-timed').checked, increment: num(q('#e-inc').value) || ex.increment, weightLadder: ladder.length ? ladder : null });
       close();
       onDone();
     }
@@ -4066,7 +4068,7 @@ return { groupOf, organized, openOrganize };
 })();
 __m['js/screens/workout.js'] = (function () {
 // Workout tab: week overview with targets, the live session screen, and the finish summary.
-const { getAll, getAllByIndex, put, remove, getSetting, setSetting, dateStr, dayKey, weekStart, parseDate } = __m['js/db.js'];
+const { get, getAll, getAllByIndex, put, remove, getSetting, setSetting, dateStr, dayKey, weekStart, parseDate } = __m['js/db.js'];
 const { getDays, DAY_NAMES } = __m['js/seed.js'];
 const { loadPlan, loadHistory, weekTargets, ensureWeekTargets, refreshTargets, isBaselineWeek, saveTarget, getRule, targetText, syncWeightToSiblings } = __m['js/targets.js'];
 const { workingWeight, stepWeight, nextTarget, findBests, isTimed } = __m['js/progression.js'];
@@ -4488,6 +4490,7 @@ async function renderSession(el, day, dayList) {
     dismissed: new Set(),
     showWeight: new Set(),
     openNotes: new Set(),
+    openSeat: new Set(),
   };
   await ensureSetRows();
   draw();
@@ -4648,6 +4651,9 @@ function cardHtml(slot) {
 
   const note = S.session.exerciseNotes[ex.id] || '';
   const noteOpen = S.openNotes.has(ex.id) || note;
+  // Seat setting belongs to the exercise, so it carries over to every day and every week.
+  const seat = ex.seat || '';
+  const seatOpen = S.openSeat.has(ex.id) || seat;
 
   return `
     <section class="card ex" data-slot="${slot.id}">
@@ -4656,6 +4662,7 @@ function cardHtml(slot) {
           <h2>${esc(variant || slot.label)}</h2>
           <div class="meta">${slot.sets} x ${slot.repMin} to ${slot.repMax}${isTimed(ex) ? ' sec' : ''}</div>
           <div>${badges}</div>
+          ${seatOpen ? `<label class="seat">Seat <input data-seat="${ex.id}" maxlength="12" placeholder="setting" value="${esc(seat)}"></label>` : ''}
         </div>
         ${slot.variants ? `<button class="chip" data-act="swap" data-slot="${slot.id}">Swap</button>` : ''}
       </div>
@@ -4669,6 +4676,7 @@ function cardHtml(slot) {
         <button class="link" data-act="addset" data-slot="${slot.id}">+ set</button>
         ${rows.length > 1 && !rows[rows.length - 1].completed ? `<button class="link" data-act="rmset" data-slot="${slot.id}">Remove last set</button>` : ''}
         <button class="link" data-act="notes" data-ex="${ex.id}">${note ? 'Note' : 'Add note'}</button>
+        ${seatOpen ? '' : `<button class="link" data-act="seat" data-ex="${ex.id}">+ seat</button>`}
         ${S.baseline ? '' : `<button class="link" data-act="refreshtgt" data-slot="${slot.id}">Refresh target</button>`}
         ${S.session.mini ? '' : `<button class="link" data-act="rmex" data-slot="${slot.id}">Remove exercise</button>`}
       </div>
@@ -4731,6 +4739,16 @@ async function saveField(e, refresh) {
   if (noteEl) {
     S.session.exerciseNotes[noteEl.dataset.note] = noteEl.value.trim();
     await put('sessions', S.session);
+    return;
+  }
+  const seatEl = e.target.closest('[data-seat]');
+  if (seatEl) {
+    // Read the saved exercise first so a seat typed here never undoes other edits to it.
+    const id = seatEl.dataset.seat;
+    const ex = (await get('exercises', id)) || S.exercises.get(id);
+    ex.seat = seatEl.value.trim();
+    await put('exercises', ex);
+    S.exercises.set(id, ex);
     return;
   }
   const input = e.target.closest('.setrow input');
@@ -4847,6 +4865,14 @@ async function onClick(e) {
     refreshCard(slot.id);
     const ta = S.el.querySelector(`[data-note="${btn.dataset.ex}"]`);
     if (ta) ta.focus();
+    return;
+  }
+  if (act === 'seat') {
+    S.openSeat.add(btn.dataset.ex);
+    const slot = S.slots.find((s) => s.exerciseId === btn.dataset.ex);
+    refreshCard(slot.id);
+    const inp = S.el.querySelector(`[data-seat="${btn.dataset.ex}"]`);
+    if (inp) inp.focus();
     return;
   }
   if (act === 'rest-cycle') {

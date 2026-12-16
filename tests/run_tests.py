@@ -264,7 +264,24 @@ async def t_timed(app):
     check(next(e for e in db['exercises'] if e['id'] == 'plank').get('timed') is True, 'plank is marked timed')
     await app.close('timed')
 
-TESTS = [t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
+async def t_seat(app):
+    pg = await app.open(when=WEDNESDAY, hash='#/workout/wed')
+    card = pg.locator('.card.ex').first
+    slot = await card.get_attribute('data-slot')
+    check(await card.locator('[data-seat]').count() == 0, 'seat box stays hidden until asked for')
+    await card.locator('[data-act="seat"]').click(); await pg.wait_for_timeout(200)
+    card = pg.locator(f'.ex[data-slot="{slot}"]')
+    await card.locator('[data-seat]').fill('5'); await pg.wait_for_timeout(300)
+    db = await pg.evaluate(DB_DUMP)
+    ex_id = next(x['exerciseId'] for x in db['planSlots'] if x['id'] == slot)
+    check(next(e for e in db['exercises'] if e['id'] == ex_id).get('seat') == '5', 'seat setting saves on the exercise')
+    await pg.reload(); await pg.wait_for_timeout(800)
+    card = pg.locator(f'.ex[data-slot="{slot}"]')
+    check(await card.locator('[data-seat]').input_value() == '5', 'seat setting is still there after reopening')
+    check(await card.locator('[data-act="seat"]').count() == 0, 'the + seat button goes away once a seat is saved')
+    await app.close('seat')
+
+TESTS = [t_seat, t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
          t_report_midweek, t_broken_card_isolated, t_backup_roundtrip]
 
 async def main():
