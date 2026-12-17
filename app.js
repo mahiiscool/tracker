@@ -6964,6 +6964,12 @@ async function render(el) {
     </a>
 
     <div class="card">
+      <h3>Updates</h3>
+      <div class="small muted" id="updstatus" style="line-height:1.45">${esc(await installedVersion())}</div>
+      <button class="btn secondary" data-act="checkupdate">Check for updates</button>
+    </div>
+
+    <div class="card">
       <h3>Extras</h3>
       <div class="small muted" style="line-height:1.45">Turn on the extras you want. They stay off until you do.</div>
       ${extrasOn.map(([x, on]) => `
@@ -7147,6 +7153,13 @@ async function render(el) {
       return;
     }
     if (act === 'clearlog') { EL.clearLog(); return again(); }
+    if (act === 'checkupdate') return checkForUpdate(btn);
+    if (act === 'applyupdate') {
+      const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+      if (reg && reg.waiting) { btn.textContent = 'Updating'; reg.waiting.postMessage('SKIP_WAITING'); }
+      else location.reload();
+      return;
+    }
     if (act === 'goal') { await setSetting('goal', btn.dataset.val); return again(); }
     if (act === 'recalc') return recalcSheet(again);
     if (act === 'font') { applyFont(btn.dataset.val); await setSetting('font', btn.dataset.val); return again(); }
@@ -7287,6 +7300,49 @@ async function importSheet(file) {
     location.hash = '#/today';
     location.reload();
   });
+}
+
+// The version on this phone is the name of the app's saved copy, like tracker-v44.
+async function installedVersion() {
+  try {
+    const keys = 'caches' in window ? await caches.keys() : [];
+    const v = keys.map((k) => (k.match(/^tracker-(v\d+)$/) || [])[1]).filter(Boolean)
+      .sort((a, b) => Number(b.slice(1)) - Number(a.slice(1)))[0];
+    return v ? `You have ${v}.` : 'Updates arrive on their own when the app opens.';
+  } catch { return 'Updates arrive on their own when the app opens.'; }
+}
+
+// Asks GitHub for a newer version right now, instead of waiting for the app to come back to the front.
+async function checkForUpdate(btn) {
+  const status = document.getElementById('updstatus');
+  const say = (html) => { if (status) status.innerHTML = html; };
+  if (!('serviceWorker' in navigator)) return say('Updates work in the app added to your Home Screen.');
+  btn.disabled = true;
+  btn.textContent = 'Checking';
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg) { say('Updates arrive the next time the app opens.'); return; }
+    await reg.update();
+    const w = reg.installing;
+    if (w) {
+      // Wait until the new version is saved on the phone, at most 20 seconds.
+      await new Promise((res) => {
+        const done = () => { if (w.state !== 'installing') res(); };
+        w.addEventListener('statechange', done);
+        setTimeout(res, 20000);
+      });
+    }
+    if (reg.waiting) {
+      say('A new version is ready. <button class="link" data-act="applyupdate">Update now</button>');
+    } else {
+      say(`${esc(await installedVersion())} That is the newest one.`);
+    }
+  } catch {
+    say('Could not check. Make sure you have internet and try again.');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Check for updates';
+  }
 }
 
 function resetSheet() {

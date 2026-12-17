@@ -342,7 +342,17 @@ async def t_scorecard_unfinished(app):
           'a workout with logged sets counts even without Finish')
     await app.close('scorecard')
 
-TESTS = [t_targets, t_scorecard_unfinished, t_seat, t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
+async def t_check_updates(app):
+    pg = await app.open(when=WEDNESDAY, hash='#/settings')
+    check(await pg.locator('[data-act="checkupdate"]').count() == 1, 'Settings has a Check for updates button')
+    before = await pg.inner_text('#updstatus')
+    await pg.click('[data-act="checkupdate"]'); await pg.wait_for_timeout(500)
+    after = await pg.inner_text('#updstatus')
+    check(after and after != before, f'checking for updates says what happened ({after})')
+    check(await pg.inner_text('[data-act="checkupdate"]') == 'Check for updates', 'the button is ready again after checking')
+    await app.close('check updates')
+
+TESTS = [t_check_updates, t_targets, t_scorecard_unfinished, t_seat, t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
          t_report_midweek, t_broken_card_isolated, t_backup_roundtrip]
 
 async def main():
