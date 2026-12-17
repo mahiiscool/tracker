@@ -302,7 +302,16 @@ async def t_targets(app):
             + _sets(903, 'wed_cableCurl', 'cableCurl', 38.5, [11, 9, 7], 9040)
             + _sets(904, 'wed_cableCurl', 'cableCurl', 38.5, [12, 11, 8], 9050))
     await pg.evaluate(db_put('sets', rows))
+    # Reverse curl: done two weeks ago at 17 reps, missed last week, and the range is now 12 to 15.
+    await pg.evaluate(db_put('sets', _sets(901, 'mon_reverseCurl', 'reverseCurl', 30, [17, 17, 17], 9060)))
+    await pg.evaluate(db_put('weeklyTargets', [{'id': 9070, 'weekStart': '2026-11-23', 'slotId': 'mon_reverseCurl', 'exerciseId': 'reverseCurl',
+        'overridden': False, 'targetWeight': 30, 'targetReps': [18, 18, 18], 'totalRepGoal': 54, 'suggestion': None, 'note': ''}]))
+    db = await pg.evaluate(DB_DUMP)
+    slot = next(x for x in db['planSlots'] if x['id'] == 'mon_reverseCurl')
+    await pg.evaluate(db_put('planSlots', [{**slot, 'repMax': 15}]))
     await app.go('#/workout/mon')
+    rc = await pg.locator('.ex[data-slot="mon_reverseCurl"] .tgt').inner_text()
+    check('35 lb' in rc, f'a missed week follows the new rep range instead of copying the old target ({rc})')
     dips = await pg.locator('.ex[data-slot="mon_dips"] .tgt').inner_text()
     check('15 / 11 / 7' in dips, f'a lost set is filled from the session before, not the set before it ({dips})')
     tri = await pg.locator('.ex[data-slot="mon_ohCableTriExt"]').inner_text()

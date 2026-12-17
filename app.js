@@ -1080,13 +1080,15 @@ async function ensureWeekTargets(ws = weekStart()) {
     };
     if (last) {
       t = progress(last);
-    } else if (earlier) {
-      // Missed exercise or missed week: carry the newest earlier target forward unchanged.
-      t = { targetWeight: earlier.targetWeight, targetReps: earlier.targetReps, totalRepGoal: earlier.totalRepGoal, suggestion: null, note: 'Carried forward' };
-    } else if (newest) {
-      // Never had a target (for example a whole week was skipped right after the baseline week):
-      // build it from what he actually lifted last time.
+    } else if (newest && !(earlier && earlier.overridden)) {
+      // Missed exercise or missed week: build it again from what he actually lifted last time.
+      // That gives the same target as before, but it follows the rep range and step size you have now,
+      // so a range you changed (12 to 20 down to 12 to 15) is not stuck on an old target.
       t = progress(newest);
+      if (!t.note) t.note = 'Carried forward';
+    } else if (earlier) {
+      // A target you typed by hand, or one with no lifts behind it: carry it forward unchanged.
+      t = { targetWeight: earlier.targetWeight, targetReps: earlier.targetReps, totalRepGoal: earlier.totalRepGoal, suggestion: null, note: 'Carried forward' };
     } else {
       // Never logged this exercise (missed it all through the baseline week): start from the plan.
       t = firstTarget(slot);

@@ -10,6 +10,7 @@
         { "type": "fix", "text": "Tapping the check with F lit and reps empty saved the set with no reps, so it never counted toward your targets. It now logs your target reps and keeps the failure mark. With no target, it still saves a reps lost set." },
         { "type": "fix", "text": "A missing set was filled with the reps of your set before it, which made next week ask for too much. It now uses the same set from the session before, so later sets stay lower." },
         { "type": "fix", "text": "Stalled, consider dropping showed up even when your reps were going up. It now only shows when your total reps at that weight did not go up." },
+        { "type": "fix", "text": "When you missed an exercise for a week, its old target was copied forward even after you changed its rep range, so a 12 to 15 exercise could still ask for 18 reps. Missed exercises now get a fresh target from the last time you did them. Targets you typed by hand still carry forward." },
         { "type": "fix", "text": "Check ins judged you by the old goal setting instead of your goal plan. A lean build plan is now judged as a build." }
       ]
     },
