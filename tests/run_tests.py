@@ -281,7 +281,59 @@ async def t_seat(app):
     check(await card.locator('[data-act="seat"]').count() == 0, 'the + seat button goes away once a seat is saved')
     await app.close('seat')
 
-TESTS = [t_seat, t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
+def _session(id, date, day, ws, finished=True):
+    return {'id': id, 'date': date, 'day': day, 'weekStart': ws, 'startedAt': 1, 'finishedAt': 2 if finished else None,
+            'notes': '', 'exerciseNotes': {}}
+
+def _sets(sid, slot, ex, weight, reps, start_id):
+    return [{'id': start_id + i, 'sessionId': sid, 'slotId': slot, 'exerciseId': ex, 'setNumber': i + 1, 'weight': weight,
+             'reps': r, 'partials': None, 'completed': True, 'failure': r is None} for i, r in enumerate(reps)]
+
+async def t_targets(app):
+    pg = await app.open(when=WEDNESDAY, hash='#/today')
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}]))
+    await pg.evaluate(db_put('sessions', [_session(901, '2026-11-16', 'mon', '2026-11-16'),
+                                          _session(902, '2026-11-23', 'mon', '2026-11-23'),
+                                          _session(903, '2026-11-18', 'wed', '2026-11-16'),
+                                          _session(904, '2026-11-25', 'wed', '2026-11-23')]))
+    rows = (_sets(901, 'mon_dips', 'dips', None, [15, 10, 7], 9000) + _sets(902, 'mon_dips', 'dips', None, [14, None], 9010)
+            + _sets(901, 'mon_ohCableTriExt', 'ohCableTriExt', 38.5, [11, 9, 8], 9020)
+            + _sets(902, 'mon_ohCableTriExt', 'ohCableTriExt', 38.5, [10, 9, 8], 9030)
+            + _sets(903, 'wed_cableCurl', 'cableCurl', 38.5, [11, 9, 7], 9040)
+            + _sets(904, 'wed_cableCurl', 'cableCurl', 38.5, [12, 11, 8], 9050))
+    await pg.evaluate(db_put('sets', rows))
+    await app.go('#/workout/mon')
+    dips = await pg.locator('.ex[data-slot="mon_dips"] .tgt').inner_text()
+    check('15 / 11 / 7' in dips, f'a lost set is filled from the session before, not the set before it ({dips})')
+    tri = await pg.locator('.ex[data-slot="mon_ohCableTriExt"]').inner_text()
+    db = await pg.evaluate(DB_DUMP)
+    tgt = {t['slotId']: t for t in db['weeklyTargets'] if t['weekStart'] == '2026-11-30'}
+    check('Stalled' in (tgt['mon_ohCableTriExt'].get('note') or ''), 'flat reps under the range still show Stalled')
+    check('Stalled' not in (tgt['wed_cableCurl'].get('note') or ''), 'reps going up under the range is not called Stalled')
+    # F lit by default on AMRAP dips, reps empty: the check logs the target reps, not a reps lost set.
+    card = pg.locator('.ex[data-slot="mon_dips"]')
+    await card.locator('[data-act="check"]').first.click(); await pg.wait_for_timeout(300)
+    db = await pg.evaluate(DB_DUMP)
+    mine = [x for x in db['sets'] if x['slotId'] == 'mon_dips' and x['sessionId'] not in (901, 902) and x['completed']]
+    check(len(mine) == 1 and mine[0]['reps'] == 15 and mine[0]['failure'], f'F with empty reps logs the target reps and keeps F ({mine})')
+    await app.close('targets')
+
+async def t_scorecard_unfinished(app):
+    pg = await app.open(when=WEDNESDAY, hash='#/today')
+    plan = {'startDate': '2026-11-30', 'startWeight': 155.2, 'targetWeight': 161.5, 'deadline': '2027-06-20', 'pace': 'steady',
+            'maintenance': 2450, 'protein': 155, 'stairSessions': 0, 'stairMinutes': 30, 'holdStairSessions': 2,
+            'kcalPerStairMin': 9, 'floorKcal': 1900, 'createdAt': '2026-11-23', 'maintHistory': [], 'goalType': 'bulk',
+            'name': 'Lean build', 'cardioLabel': 'Stair master'}
+    await pg.evaluate(db_put('settings', [{'key': 'goalPlan', 'value': plan}, {'key': 'baselineWeek', 'value': '2026-11-02'}]))
+    await pg.evaluate(db_put('sessions', [_session(911, '2026-11-30', 'mon', '2026-11-30', finished=False)]))
+    await pg.evaluate(db_put('sets', _sets(911, 'mon_legPress', 'legPress', 130, [12], 9100)))
+    await app.go('#/goal')
+    body = await pg.inner_text('body')
+    check('Lifting sessions' in body and '1 of' in body.split('Lifting sessions', 1)[1][:20],
+          'a workout with logged sets counts even without Finish')
+    await app.close('scorecard')
+
+TESTS = [t_targets, t_scorecard_unfinished, t_seat, t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
          t_report_midweek, t_broken_card_isolated, t_backup_roundtrip]
 
 async def main():

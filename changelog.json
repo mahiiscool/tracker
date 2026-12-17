@@ -2,6 +2,18 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v44",
+      "date": "2026-12-17",
+      "title": "Smarter targets and workout counts",
+      "items": [
+        { "type": "fix", "text": "Workouts you never tapped Finish on did not count on the Goal scorecard. Any workout with a logged set now counts." },
+        { "type": "fix", "text": "Tapping the check with F lit and reps empty saved the set with no reps, so it never counted toward your targets. It now logs your target reps and keeps the failure mark. With no target, it still saves a reps lost set." },
+        { "type": "fix", "text": "A missing set was filled with the reps of your set before it, which made next week ask for too much. It now uses the same set from the session before, so later sets stay lower." },
+        { "type": "fix", "text": "Stalled, consider dropping showed up even when your reps were going up. It now only shows when your total reps at that weight did not go up." },
+        { "type": "fix", "text": "Check ins judged you by the old goal setting instead of your goal plan. A lean build plan is now judged as a build." }
+      ]
+    },
+    {
       "version": "v43",
       "date": "2026-12-16",
       "title": "Seat setting",

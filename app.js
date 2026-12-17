@@ -441,11 +441,14 @@ function topHit(atW, n, repMax, rule = 'first') {
   return atW[0].reps >= repMax;
 }
 
-// Two sessions in a row where some set at this weight fell below the bottom of the range.
+// Two sessions in a row where some set at this weight fell below the bottom of the range,
+// and the total reps at this weight did not go up. Climbing reps (27 then 31) is progress, not a stall.
 function stalled(lastSets, prevSets, W, repMin) {
   if (!prevSets || !prevSets.length) return false;
-  const bad = (sets) => sets.some((s) => (s.weight ?? 0) === W && s.reps < repMin);
-  return bad(lastSets) && bad(prevSets);
+  const atW = (sets) => sets.filter((s) => (s.weight ?? 0) === W);
+  const bad = (sets) => atW(sets).some((s) => s.reps < repMin);
+  const sum = (sets) => atW(sets).reduce((a, s) => a + (s.reps || 0), 0);
+  return bad(lastSets) && bad(prevSets) && sum(lastSets) <= sum(prevSets);
 }
 
 // Hand out extra reps starting from the first set, since fatigue makes later sets drop.
@@ -504,10 +507,17 @@ function nextTarget({ slot, ex, lastSets, prevSets = [], rule = 'first' }) {
   const weightOut = ex.kind === 'bodyweight' && W === 0 ? null : W;
   const hit = topHit(atW, n, repMax, rule);
 
-  // Reps per slot position, padding missing sets with the last known set at this weight.
+  // Reps per slot position. A missing set (skipped, or logged with the reps lost) takes the same set
+  // from the session before when it was at this weight, since later sets fade. Only then the last known set.
   const lastKnown = atW[atW.length - 1].reps;
+  const prevAtW = [...prevSets].sort((a, b) => a.setNumber - b.setNumber).filter((s) => (s.weight ?? 0) === W);
+  const fill = (i) => {
+    if (atW[i]) return atW[i].reps;
+    const p = prevAtW.find((s) => s.setNumber === i + 1) || prevAtW[i];
+    return p && p.reps > 0 ? Math.min(p.reps, lastKnown) : lastKnown;
+  };
   // Then put them in most to least order, so one odd session does not carry forward.
-  const base = nonIncreasing(Array.from({ length: n }, (_, i) => (atW[i] ? atW[i].reps : lastKnown)));
+  const base = nonIncreasing(Array.from({ length: n }, (_, i) => fill(i)));
 
   // Timed holds: every set goes up by the step (seconds). There is no cap, the range is just a start.
   if (isTimed(ex)) {
@@ -1633,7 +1643,9 @@ async function weekStats(plan, wk, today) {
   const end = wk.end < today ? wk.end : today;
   const inWeek = (d) => d >= wk.start && d <= wk.end;
   const daily = (await dailyWeights()).filter((d) => inWeek(d.date));
-  const sessions = (await getAll('sessions')).filter((s) => !s.imported && !s.skipped && s.finishedAt && s.date && inWeek(s.date));
+  // A workout counts once it is finished or has at least one logged set, so forgetting Finish does not hide it.
+  const loggedIds = new Set((await getAll('sets')).filter((x) => x.completed).map((x) => x.sessionId));
+  const sessions = (await getAll('sessions')).filter((s) => !s.imported && !s.skipped && (s.finishedAt || loggedIds.has(s.id)) && s.date && inWeek(s.date));
   const stair = (await stairLogs()).filter((l) => inWeek(l.date));
   const waist = (await getAll('waist')).filter((w) => inWeek(w.date));
   const food = await foodTotals();
@@ -3333,8 +3345,10 @@ async function computeCheckIn(today = dateStr()) {
   const lifts = await liftsTrend(today);
   const target = await targetFor(today);
 
-  // Your goal decides what counts as a problem. No goal saved means bulking, the original rules.
-  const goal = await getSetting('goal', 'bulk');
+  // Your goal decides what counts as a problem. A goal plan wins over the older goal setting,
+  // so a lean build is judged as a build. No goal saved means bulking, the original rules.
+  const plan = await __m['js/goalplan.js'].getPlan();
+  const goal = plan && GOALS[plan.goalType] ? plan.goalType : await getSetting('goal', 'bulk');
   const waistGrowing = dWaist !== null && dWaist >= RULES.waistGrow;
   const cases = checkInCases(goal, { dW, weight: now, waistGrowing });
   const options = [];
@@ -4787,16 +4801,17 @@ async function toggleCheck(rowEl) {
   if (wInput && ex.kind !== 'bodyweight' && weight === null) return flash(wInput);
 
   let reps = int(rInput.value);
-  // F is lit (tapped, or on by default for AMRAP sets) and reps are empty: log a set to failure with the reps lost.
-  const lost = reps === null && row.failure;
-  if (reps === null && !lost) {
-    // One tap logs the target reps, but only when the weight matches the target.
+  if (reps === null) {
+    // One tap logs the target reps, but only when the weight matches the target. This works with F lit too,
+    // so a failure set still counts toward your next target instead of being saved with no reps.
     const tgt = S.targets.get(slot.id);
     const idx = row.setNumber - 1;
     const t = tgt && tgt.targetReps ? tgt.targetReps[idx] : null;
     const sameWeight = tgt && (tgt.targetWeight == null || (weight ?? 0) === tgt.targetWeight);
     if (t && sameWeight) reps = t;
   }
+  // F is lit and there is no target to fill in: log a set to failure with the reps lost.
+  const lost = reps === null && row.failure;
   if (!lost && !(reps > 0)) return flash(rInput);
 
   row.weight = weight;
