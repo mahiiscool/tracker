@@ -390,6 +390,8 @@ async def t_same_machine(app):
     card = pg.locator('.ex[data-slot="fri_machineChestPress"]')
     w = await card.locator('[data-f="weight"]').first.input_value()
     check(w == '105', f'Friday chest press starts at Wednesday weight ({w})')
+    txt = await card.inner_text()
+    check('Target: 105 lb' in txt, 'Friday target shows the weight from Wednesday even without Finish')
     await app.close('same machine week')
 
 TESTS = [t_same_machine, t_check_updates, t_targets, t_scorecard_unfinished, t_seat, t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,

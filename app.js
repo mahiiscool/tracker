@@ -4533,6 +4533,7 @@ async function renderSession(el, day, dayList) {
     openNotes: new Set(),
     openSeat: new Set(),
   };
+  await matchSameWeekTargets();
   await ensureSetRows();
   draw();
 }
@@ -4558,6 +4559,28 @@ function prefillWeight(slot) {
   if (w == null) w = slot.startWeight;
   if (ex.kind === 'bodyweight' && !(w > 0)) return null;
   return w ?? null;
+}
+
+// A target built at the start of the week does not know about a lift done on another day this week.
+// If this exercise was already logged on another day, the target takes that weight (hand edits stay).
+// This also covers days where Finish was never tapped, so the weight sync after Finish did not run.
+async function matchSameWeekTargets() {
+  if (S.baseline) return;
+  for (const slot of S.slots) {
+    const t = S.targets.get(slot.id);
+    if (!t || t.overridden) continue;
+    const last = lastEntry(slot.exerciseId);
+    if (!last || !last.session.date || weekStart(parseDate(last.session.date)) !== S.ws) continue;
+    if (last.sets[0].slotId === slot.id) continue;
+    const ex = S.exercises.get(slot.exerciseId);
+    const from = (S.allSlots || []).find((x) => x.id === last.sets[0].slotId) || slot;
+    const w = workingWeight(last.sets, from.repMin, ex.kind);
+    if (ex.kind === 'bodyweight' && !(w > 0)) continue;
+    if (w === t.targetWeight) continue;
+    const row = { ...t, targetWeight: w, note: 'Matched to your other day' };
+    await put('weeklyTargets', row);
+    S.targets.set(slot.id, row);
+  }
 }
 
 async function ensureSetRows() {
