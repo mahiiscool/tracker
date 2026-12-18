@@ -171,7 +171,7 @@ return { openDB, get, getAll, count, getAllByIndex, put, remove, clear, putMany,
 /* ===== js/seed.js ===== */
 __m['js/seed.js'] = (function () {
 // Workout plan, history and nutrition targets. Loaded into IndexedDB on first launch only.
-const { getSetting, setSetting, putMany, put, getAll } = __m['js/db.js'];
+const { getSetting, setSetting, putMany, put, getAll, remove } = __m['js/db.js'];
 
 const PLAN = {
   mon: { title: "Arms and Forearms", subtitle: "plus legs and abs", slots: [
@@ -366,7 +366,30 @@ async function migrateTimed() {
   await setSetting('timedV1', true);
 }
 
-return { migrateTimed, PLAN, HISTORY, DAY_ORDER, getDays, DAY_NAMES, PRESETS, NUTRITION, PLAN_VERSION, buildPlan, seedIfEmpty, migratePlan };
+// Two names for the same machine: the second one is folded into the first, so every day shares one
+// history and one weight. Sets, targets and plan days are moved over. Runs once per pair.
+const SAME_MACHINE = [
+  { keep: 'chestPressA', drop: 'machineChestPress', flag: 'merge_chestPress_v1' },
+];
+
+async function mergeSameMachine() {
+  for (const m of SAME_MACHINE) {
+    if (await getSetting(m.flag, false)) continue;
+    const exs = new Map((await getAll('exercises')).map((e) => [e.id, e]));
+    const keep = exs.get(m.keep);
+    if (keep && exs.has(m.drop)) {
+      const move = (r) => ({ ...r, exerciseId: m.keep });
+      await putMany('sets', (await getAll('sets')).filter((r) => r.exerciseId === m.drop).map(move));
+      await putMany('weeklyTargets', (await getAll('weeklyTargets')).filter((r) => r.exerciseId === m.drop).map(move));
+      await putMany('planSlots', (await getAll('planSlots')).filter((r) => r.exerciseId === m.drop)
+        .map((r) => ({ ...move(r), label: keep.name })));
+      await remove('exercises', m.drop);
+    }
+    await setSetting(m.flag, true);
+  }
+}
+
+return { mergeSameMachine, migrateTimed, PLAN, HISTORY, DAY_ORDER, getDays, DAY_NAMES, PRESETS, NUTRITION, PLAN_VERSION, buildPlan, seedIfEmpty, migratePlan };
 })();
 
 /* ===== js/progression.js ===== */
@@ -4492,7 +4515,7 @@ async function renderSession(el, day, dayList) {
   if (!session.exerciseNotes) session.exerciseNotes = {};
 
   S = {
-    el, session, day, ws, exercises, slots,
+    el, session, day, ws, exercises, slots, allSlots: all,
     dayInfo: session.comboDays
       ? { title: comboTitle(session, dayList), subtitle: `Combined: ${session.comboDays.map((k) => DAY_NAMES[k]).join(' and ')}` }
       : (dayList.find((d) => d.key === day) || { title: 'Workout', subtitle: '' }),
@@ -4523,9 +4546,11 @@ function prefillWeight(slot) {
   let w = tgt && tgt.targetWeight != null ? tgt.targetWeight : null;
   const last = lastEntry(slot.exerciseId);
   if (last) {
-    const lw = workingWeight(last.sets, slot.repMin, ex.kind);
     // If this exercise was already logged on another day this week, use that weight, up or down.
+    // The weight is read with that day's rep range, so 105 x 7 on a 6 to 10 day carries over as 105.
     const sameWeek = last.session.date && weekStart(parseDate(last.session.date)) === S.ws;
+    const from = sameWeek && S.allSlots ? S.allSlots.find((x) => x.id === last.sets[0].slotId) : null;
+    const lw = workingWeight(last.sets, (from || slot).repMin, ex.kind);
     if (w == null || sameWeek) w = lw;
   }
   if (w == null) w = slot.startWeight;
@@ -7556,7 +7581,7 @@ __m['js/app.js'] = (function () {
 // Router, tab bar and boot.
 const { openDB, getSetting, setSetting, dateStr } = __m['js/db.js'];
 const { esc, applyFont, applyTheme, applyTextSize } = __m['js/ui.js'];
-const { seedIfEmpty, migratePlan, migrateTimed } = __m['js/seed.js'];
+const { seedIfEmpty, migratePlan, migrateTimed, mergeSameMachine } = __m['js/seed.js'];
 const { ensureWeekTargets } = __m['js/targets.js'];
 const today = __m['js/screens/today.js'];
 const workout = __m['js/screens/workout.js'];
@@ -7655,6 +7680,7 @@ async function boot() {
     await seedIfEmpty();
     await migratePlan();
     await migrateTimed();
+    await mergeSameMachine();
     await ensureWeekTargets();
     await GP.ensureGoalPlan();
     // Ask the browser not to evict our data.

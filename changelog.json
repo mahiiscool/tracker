@@ -2,6 +2,15 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v45",
+      "date": "2026-12-18",
+      "title": "Chest press days are connected",
+      "items": [
+        { "type": "fix", "text": "Your Wednesday and Friday chest press were saved as two different exercises, so Friday started from an old November weight instead of what you lifted on Wednesday. They are now one exercise with one shared history. Your old Friday sets moved over too." },
+        { "type": "fix", "text": "When you go up in weight on one day, the next day that week starts at that same weight, even when the two days use different rep ranges." }
+      ]
+    },
+    {
       "version": "v44",
       "date": "2026-12-17",
       "title": "Smarter targets and a Check for updates button",

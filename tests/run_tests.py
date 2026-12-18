@@ -352,7 +352,37 @@ async def t_check_updates(app):
     check(await pg.inner_text('[data-act="checkupdate"]') == 'Check for updates', 'the button is ready again after checking')
     await app.close('check updates')
 
-TESTS = [t_check_updates, t_targets, t_scorecard_unfinished, t_seat, t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
+async def t_same_machine(app):
+    # Plate loaded and machine chest press are one machine: Friday shares Wednesday's history and weight.
+    pg = await app.open(when=WEDNESDAY, hash='#/today')
+    db = await pg.evaluate(DB_DUMP)
+    check(not any(e['id'] == 'machineChestPress' for e in db['exercises']), 'the second chest press name is merged away')
+    fri = next(x for x in db['planSlots'] if x['id'] == 'fri_machineChestPress')
+    check(fri['exerciseId'] == 'chestPressA' and fri['label'] == 'Plate loaded chest press', 'Friday chest press uses the same exercise as Wednesday')
+    # Old data logged under the second name moves over too.
+    await pg.evaluate(db_put('exercises', [{'id': 'machineChestPress', 'name': 'Machine chest press', 'kind': 'weighted', 'increment': 10, 'weightLadder': None, 'notes': ''}]))
+    await pg.evaluate(db_put('planSlots', [{**fri, 'exerciseId': 'machineChestPress', 'label': 'Machine chest press'}]))
+    await pg.evaluate(db_put('settings', [{'key': 'merge_chestPress_v1', 'value': False}, {'key': 'baselineWeek', 'value': '2026-11-02'}]))
+    await pg.evaluate(db_put('sessions', [_session(951, '2026-11-20', 'fri', '2026-11-16')]))
+    await pg.evaluate(db_put('sets', _sets(951, 'fri_machineChestPress', 'machineChestPress', 90, [13, 9], 9500)))
+    await pg.reload(); await pg.wait_for_timeout(800)
+    db = await pg.evaluate(DB_DUMP)
+    check(all(s['exerciseId'] == 'chestPressA' for s in db['sets'] if s['slotId'] == 'fri_machineChestPress'), 'old Friday sets move to the shared chest press')
+    check(next(x for x in db['planSlots'] if x['id'] == 'fri_machineChestPress')['exerciseId'] == 'chestPressA', 'Friday is connected after the merge')
+    await app.close('same machine')
+    # Friday of the same week starts at the weight from Wednesday (105), read with Wednesday's 6 to 10 range.
+    pg = await app.open(when=datetime.datetime(2026, 12, 4, 18, 0), hash='#/today')
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}]))
+    await pg.evaluate(db_put('sessions', [_session(961, '2026-12-02', 'wed', '2026-11-30')]))
+    await pg.evaluate(db_put('sets', _sets(961, 'wed_chestPressA', 'chestPressA', 100, [10], 9600)
+                             + [{**r, 'setNumber': r['setNumber'] + 1} for r in _sets(961, 'wed_chestPressA', 'chestPressA', 105, [7, 7], 9610)]))
+    await app.go('#/workout/fri', 900)
+    card = pg.locator('.ex[data-slot="fri_machineChestPress"]')
+    w = await card.locator('[data-f="weight"]').first.input_value()
+    check(w == '105', f'Friday chest press starts at Wednesday weight ({w})')
+    await app.close('same machine week')
+
+TESTS = [t_same_machine, t_check_updates, t_targets, t_scorecard_unfinished, t_seat, t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
          t_report_midweek, t_broken_card_isolated, t_backup_roundtrip]
 
 async def main():
