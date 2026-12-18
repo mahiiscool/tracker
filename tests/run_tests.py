@@ -369,6 +369,16 @@ async def t_same_machine(app):
     db = await pg.evaluate(DB_DUMP)
     check(all(s['exerciseId'] == 'chestPressA' for s in db['sets'] if s['slotId'] == 'fri_machineChestPress'), 'old Friday sets move to the shared chest press')
     check(next(x for x in db['planSlots'] if x['id'] == 'fri_machineChestPress')['exerciseId'] == 'chestPressA', 'Friday is connected after the merge')
+    # Cable row is one machine too. The crunch pair only exists on Mahi's phone, so it is checked the same way.
+    check(not any(e['id'] == 'cableMachineRow' for e in db['exercises']), 'the second cable row name is merged away')
+    check(next(x for x in db['planSlots'] if x['id'] == 'fri_cableMachineRow')['exerciseId'] == 'seatedCableRow', 'Friday cable row uses the same exercise as Wednesday')
+    await pg.evaluate(db_put('exercises', [{'id': 'abs_crunch_machine_o0oj', 'name': 'ABS crunch machine', 'kind': 'weighted', 'increment': 10, 'weightLadder': None, 'notes': ''},
+                                           {'id': 'machine_crunch_hs5j', 'name': 'Machine Crunch', 'kind': 'weighted', 'increment': 5, 'weightLadder': None, 'notes': ''}]))
+    await pg.evaluate(db_put('planSlots', [{**fri, 'id': 'wed_machine_crunch_hs5j', 'day': 'wed', 'exerciseId': 'machine_crunch_hs5j', 'label': 'Machine Crunch', 'order': 20}]))
+    await pg.evaluate(db_put('settings', [{'key': 'merge_crunch_v1', 'value': False}]))
+    await pg.reload(); await pg.wait_for_timeout(800)
+    db = await pg.evaluate(DB_DUMP)
+    check(next(x for x in db['planSlots'] if x['id'] == 'wed_machine_crunch_hs5j')['exerciseId'] == 'abs_crunch_machine_o0oj', 'Wednesday crunch joins the other crunch days')
     await app.close('same machine')
     # Friday of the same week starts at the weight from Wednesday (105), read with Wednesday's 6 to 10 range.
     pg = await app.open(when=datetime.datetime(2026, 12, 4, 18, 0), hash='#/today')

@@ -370,6 +370,8 @@ async function migrateTimed() {
 // history and one weight. Sets, targets and plan days are moved over. Runs once per pair.
 const SAME_MACHINE = [
   { keep: 'chestPressA', drop: 'machineChestPress', flag: 'merge_chestPress_v1' },
+  { keep: 'seatedCableRow', drop: 'cableMachineRow', flag: 'merge_cableRow_v1' },
+  { keep: 'abs_crunch_machine_o0oj', drop: 'machine_crunch_hs5j', flag: 'merge_crunch_v1' },
 ];
 
 async function mergeSameMachine() {

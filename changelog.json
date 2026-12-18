@@ -2,6 +2,14 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v46",
+      "date": "2026-12-18",
+      "title": "Cable row and crunch days are connected",
+      "items": [
+        { "type": "fix", "text": "Cable row and Seated cable row were saved as two exercises, and so were Machine Crunch and ABS crunch machine. Each pair is now one exercise with one shared history, so every day starts from your newest lift on that machine." }
+      ]
+    },
+    {
       "version": "v45",
       "date": "2026-12-18",
       "title": "Chest press days are connected",
