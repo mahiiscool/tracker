@@ -394,7 +394,27 @@ async def t_same_machine(app):
     check('Target: 105 lb' in txt, 'Friday target shows the weight from Wednesday even without Finish')
     await app.close('same machine week')
 
-TESTS = [t_same_machine, t_check_updates, t_targets, t_scorecard_unfinished, t_seat, t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
+async def t_sides(app):
+    # Lateral raise logs left and right. The weaker side is the set's reps.
+    pg = await app.open(when=WEDNESDAY, hash='#/workout/wed')
+    card = pg.locator('.ex[data-slot="wed_lateralRaise"]')
+    check(await card.locator('[data-f="repsL"]').count() > 0 and await card.locator('[data-f="reps"]').count() == 0, 'lateral raise has left and right boxes')
+    await card.locator('[data-f="weight"]').first.fill('7.5')
+    await card.locator('[data-f="repsL"]').first.fill('9')
+    await card.locator('[data-f="repsR"]').first.fill('8')
+    await card.locator('[data-act="check"]').first.click(); await pg.wait_for_timeout(300)
+    card = pg.locator('.ex[data-slot="wed_lateralRaise"]')
+    await card.locator('[data-f="weight"]').nth(1).fill('7.5')
+    await card.locator('[data-f="repsL"]').nth(1).fill('7')
+    await card.locator('[data-act="check"]').nth(1).click(); await pg.wait_for_timeout(300)
+    db = await pg.evaluate(DB_DUMP)
+    rows = sorted([x for x in db['sets'] if x['slotId'] == 'wed_lateralRaise' and x['completed']], key=lambda x: x['setNumber'])
+    check(len(rows) == 2 and rows[0]['reps'] == 8 and rows[0]['repsL'] == 9 and rows[0]['repsR'] == 8, 'left 9 right 8 saves 8 reps with both sides kept')
+    check(len(rows) == 2 and rows[1]['repsL'] == 7 and rows[1]['repsR'] == 7 and rows[1]['reps'] == 7, 'one side typed counts for both sides')
+    check(not any(x.get('repsL') for x in db['sets'] if x['exerciseId'] != 'lateralRaise' and x['completed']), 'two arm lifts are unchanged')
+    await app.close('left and right')
+
+TESTS = [t_sides, t_same_machine, t_check_updates, t_targets, t_scorecard_unfinished, t_seat, t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
          t_report_midweek, t_broken_card_isolated, t_backup_roundtrip]
 
 async def main():

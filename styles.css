@@ -411,3 +411,8 @@ details.help > summary { font-size: calc(17px * var(--fs)); }
   font-size: calc(36px * var(--fs)); font-weight: 800;
 }
 .grade.small { width: 48px; height: 48px; font-size: calc(24px * var(--fs)); border-width: 2px; }
+/* Left and right reps share the reps column */
+.setrow .lr { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; min-width: 0; }
+.ex:has(.lr) .colhead, .ex:has(.lr) .setrow { grid-template-columns: 22px 1.2fr 1.5fr 38px 44px; gap: 5px; }
+.ex:has(.lr):has([data-f="partials"]) .colhead, .ex:has(.lr):has([data-f="partials"]) .setrow { grid-template-columns: 22px 1.2fr 1.5fr 50px 38px 44px; gap: 5px; }
+.setrow .lr input, .ex:has(.lr) .setrow input { padding-left: 2px; padding-right: 2px; }

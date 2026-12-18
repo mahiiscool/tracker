@@ -374,6 +374,16 @@ const SAME_MACHINE = [
   { keep: 'abs_crunch_machine_o0oj', drop: 'machine_crunch_hs5j', flag: 'merge_crunch_v1' },
 ];
 
+// Left and right reps start on for the dumbbell lifts. Runs once; each can be turned off in its edit sheet.
+const SIDES_ON = ['lateralRaise', 'hammerCurl', 'inclineDbCurl', 'preacherCurlDb'];
+async function sidesDefault() {
+  if (await getSetting('sidesV1', false)) return;
+  for (const e of await getAll('exercises')) {
+    if (SIDES_ON.includes(e.id) && e.sides === undefined) await put('exercises', { ...e, sides: true });
+  }
+  await setSetting('sidesV1', true);
+}
+
 async function mergeSameMachine() {
   for (const m of SAME_MACHINE) {
     if (await getSetting(m.flag, false)) continue;
@@ -391,7 +401,7 @@ async function mergeSameMachine() {
   }
 }
 
-return { mergeSameMachine, migrateTimed, PLAN, HISTORY, DAY_ORDER, getDays, DAY_NAMES, PRESETS, NUTRITION, PLAN_VERSION, buildPlan, seedIfEmpty, migratePlan };
+return { sidesDefault, mergeSameMachine, migrateTimed, PLAN, HISTORY, DAY_ORDER, getDays, DAY_NAMES, PRESETS, NUTRITION, PLAN_VERSION, buildPlan, seedIfEmpty, migratePlan };
 })();
 
 /* ===== js/progression.js ===== */
@@ -3983,6 +3993,7 @@ function openEditSlot(slot, ex, onDone, siblings = []) {
     <label class="check-line"><input type="checkbox" id="e-timed" ${isTimed(ex) ? 'checked' : ''}> Timed hold, log seconds</label>
     <label class="check-line"><input type="checkbox" id="e-amrap" ${slot.amrap ? 'checked' : ''}> Take every set to failure (AMRAP)</label>
     <label class="check-line"><input type="checkbox" id="e-half" ${slot.partialsOnLastSet ? 'checked' : ''}> Half reps on the last set</label>
+    <label class="check-line"><input type="checkbox" id="e-sides" ${ex.sides ? 'checked' : ''}> Log left and right reps (one arm or one leg at a time)</label>
     <label class="field">Starting weight, used when there is no history
       <input id="e-start" inputmode="decimal" value="${fmtW(slot.startWeight)}"></label>
     ${siblings.length ? `<label class="check-line"><input type="checkbox" id="e-all" checked> Use the same sets, reps and starting weight on the other ${siblings.length === 1 ? 'day' : 'days'} this exercise appears</label>` : ''}
@@ -4027,7 +4038,7 @@ function openEditSlot(slot, ex, onDone, siblings = []) {
           });
         }
       }
-      await put('exercises', { ...ex, seat: q('#e-seat').value.trim(), timed: q('#e-timed').checked, increment: num(q('#e-inc').value) || ex.increment, weightLadder: ladder.length ? ladder : null });
+      await put('exercises', { ...ex, seat: q('#e-seat').value.trim(), timed: q('#e-timed').checked, sides: q('#e-sides').checked, increment: num(q('#e-inc').value) || ex.increment, weightLadder: ladder.length ? ladder : null });
       close();
       onDone();
     }
@@ -4114,6 +4125,8 @@ const { getDays, DAY_NAMES } = __m['js/seed.js'];
 const { loadPlan, loadHistory, weekTargets, ensureWeekTargets, refreshTargets, isBaselineWeek, saveTarget, getRule, targetText, syncWeightToSiblings } = __m['js/targets.js'];
 const { workingWeight, stepWeight, nextTarget, findBests, isTimed } = __m['js/progression.js'];
 const fmtRep = (ex, n) => (isTimed(ex) ? `${n}s` : `${n}`);
+// A set logged with left and right shows both, like 8/7. The saved reps are the weaker side.
+const fmtSetReps = (ex, s) => (s.repsL != null && s.repsR != null ? `${s.repsL}/${s.repsR}` : fmtRep(ex, s.reps));
 const { esc, fmtW, fmtDate, openSheet, CHECK, addDays } = __m['js/ui.js'];
 const { openAddExercise, removeSlot } = __m['js/plan.js'];
 const { openOrganize } = __m['js/organize.js'];
@@ -4676,7 +4689,7 @@ function cardHtml(slot) {
 
   const last = lastEntry(slot.exerciseId);
   const lastLine = last
-    ? `Last: ${last.sets.map((s) => (s.weight ? `${fmtW(s.weight)} x ${fmtRep(ex, s.reps)}` : fmtRep(ex, s.reps)) + (s.failure ? ' F' : '')).join(', ')} (${fmtDate(last.session.date)})`
+    ? `Last: ${last.sets.map((s) => (s.weight ? `${fmtW(s.weight)} x ${fmtSetReps(ex, s)}` : fmtSetReps(ex, s)) + (s.failure ? ' F' : '')).join(', ')} (${fmtDate(last.session.date)})`
     : 'First time logging this one';
 
   let targetLine;
@@ -4690,6 +4703,7 @@ function cardHtml(slot) {
   }
 
   const hasPartial = slot.partialsOnLastSet;
+  const sides = !!ex.sides && !isTimed(ex);
   const setRows = rows.map((r, i) => {
     const t = tgt && tgt.targetReps ? tgt.targetReps[i] : null;
     const isLast = i === rows.length - 1;
@@ -4697,7 +4711,9 @@ function cardHtml(slot) {
       <div class="setrow ${rowState(slot, ex, tgt, r, i)}" data-set="${r.id}">
         <div class="setnum">${r.setNumber}</div>
         ${showW ? `<input data-f="weight" inputmode="decimal" placeholder="lb" value="${fmtW(r.weight)}">` : '<div></div>'}
-        <input data-f="reps" inputmode="numeric" placeholder="${t || (isTimed(ex) ? 'sec' : 'reps')}" value="${r.reps ?? ''}">
+        ${sides
+    ? `<div class="lr"><input data-f="repsL" inputmode="numeric" aria-label="Left reps" placeholder="${t ? `L ${t}` : 'L'}" value="${r.repsL ?? ''}"><input data-f="repsR" inputmode="numeric" aria-label="Right reps" placeholder="${t ? `R ${t}` : 'R'}" value="${r.repsR ?? ''}"></div>`
+    : `<input data-f="reps" inputmode="numeric" placeholder="${t || (isTimed(ex) ? 'sec' : 'reps')}" value="${r.reps ?? ''}">`}
         ${hasPartial ? (isLast ? `<input data-f="partials" inputmode="numeric" placeholder="half" value="${r.partials ?? ''}">` : '<div></div>') : ''}
         <button class="failbtn ${r.failure ? 'on' : ''}" data-act="fail" aria-pressed="${r.failure ? 'true' : 'false'}" aria-label="Set ${r.setNumber} went to failure">F</button>
         <button class="check" data-act="check" aria-label="Log set ${r.setNumber}">${CHECK}</button>
@@ -4734,7 +4750,7 @@ function cardHtml(slot) {
       </div>
       <div class="lines small"><div class="muted">${esc(lastLine)}</div><div>${targetLine}</div></div>
       ${slot.notes ? `<div class="small muted" style="margin-top:4px">${esc(slot.notes)}</div>` : ''}
-      <div class="colhead"><span></span><span>${showW ? wLabel : ''}</span><span>${isTimed(ex) ? 'Seconds' : 'Reps'}</span>${hasPartial ? '<span>Half</span>' : ''}<span class="failhead">Fail</span><span></span></div>
+      <div class="colhead"><span></span><span>${showW ? wLabel : ''}</span><span>${isTimed(ex) ? 'Seconds' : (ex.sides ? 'Left / Right' : 'Reps')}</span>${hasPartial ? '<span>Half</span>' : ''}<span class="failhead">Fail</span><span></span></div>
       ${setRows}
       ${banner}
       <div class="exfoot">
@@ -4824,6 +4840,8 @@ async function saveField(e, refresh) {
   const f = input.dataset.f;
   if (f === 'weight') row.weight = num(input.value);
   else row[f] = int(input.value);
+  // Changing one side of a logged set keeps its reps at the weaker side.
+  if ((f === 'repsL' || f === 'repsR') && row.completed && row.repsL != null && row.repsR != null) row.reps = Math.min(row.repsL, row.repsR);
   await put('sets', row);
   if (refresh && row.completed) {
     refreshCard(row.slotId);
@@ -4848,11 +4866,19 @@ async function toggleCheck(rowEl) {
 
   const wInput = rowEl.querySelector('[data-f="weight"]');
   const rInput = rowEl.querySelector('[data-f="reps"]');
+  const lInput = rowEl.querySelector('[data-f="repsL"]');
+  const rtInput = rowEl.querySelector('[data-f="repsR"]');
   const pInput = rowEl.querySelector('[data-f="partials"]');
   const weight = wInput ? num(wInput.value) : row.weight;
   if (wInput && ex.kind !== 'bodyweight' && weight === null) return flash(wInput);
 
-  let reps = int(rInput.value);
+  // Left and right: the weaker side counts as the set's reps, so targets push the weaker side up.
+  // Only one side typed means both sides did that many.
+  let repsL = lInput ? int(lInput.value) : null;
+  let repsR = rtInput ? int(rtInput.value) : null;
+  if (repsL === null && repsR !== null) repsL = repsR;
+  if (repsR === null && repsL !== null) repsR = repsL;
+  let reps = lInput ? (repsL === null ? null : Math.min(repsL, repsR)) : int(rInput.value);
   if (reps === null) {
     // One tap logs the target reps, but only when the weight matches the target. This works with F lit too,
     // so a failure set still counts toward your next target instead of being saved with no reps.
@@ -4864,10 +4890,13 @@ async function toggleCheck(rowEl) {
   }
   // F is lit and there is no target to fill in: log a set to failure with the reps lost.
   const lost = reps === null && row.failure;
-  if (!lost && !(reps > 0)) return flash(rInput);
+  if (!lost && !(reps > 0)) return flash(rInput || lInput);
+  if (lInput && repsL === null && reps > 0) { repsL = reps; repsR = reps; }
 
   row.weight = weight;
   row.reps = reps;
+  row.repsL = lInput ? repsL : null;
+  row.repsR = lInput ? repsR : null;
   row.partials = pInput ? int(pInput.value) : null;
   row.completed = true;
   await put('sets', row);
@@ -5157,7 +5186,7 @@ async function renderSummary(el, session) {
     lines.push(`
       <div class="row">
         <div><div class="name">${esc(slot.label)}</div>
-          <div class="meta">${shown.map((s) => (s.reps == null ? (s.weight ? `${fmtW(s.weight)} x ?` : '?') : (s.weight ? `${fmtW(s.weight)} x ${fmtRep(ex, s.reps)}` : fmtRep(ex, s.reps))) + (s.failure ? ' F' : '')).join(', ')}</div></div>
+          <div class="meta">${shown.map((s) => (s.reps == null ? (s.weight ? `${fmtW(s.weight)} x ?` : '?') : (s.weight ? `${fmtW(s.weight)} x ${fmtSetReps(ex, s)}` : fmtSetReps(ex, s))) + (s.failure ? ' F' : '')).join(', ')}</div></div>
         <div class="scheme ${cls}">${goal ? `${reps} / ${goal}` : reps}${isTimed(ex) ? ' sec' : ''}</div>
       </div>`);
 
@@ -7606,7 +7635,7 @@ __m['js/app.js'] = (function () {
 // Router, tab bar and boot.
 const { openDB, getSetting, setSetting, dateStr } = __m['js/db.js'];
 const { esc, applyFont, applyTheme, applyTextSize } = __m['js/ui.js'];
-const { seedIfEmpty, migratePlan, migrateTimed, mergeSameMachine } = __m['js/seed.js'];
+const { seedIfEmpty, migratePlan, migrateTimed, mergeSameMachine, sidesDefault } = __m['js/seed.js'];
 const { ensureWeekTargets } = __m['js/targets.js'];
 const today = __m['js/screens/today.js'];
 const workout = __m['js/screens/workout.js'];
@@ -7706,6 +7735,7 @@ async function boot() {
     await migratePlan();
     await migrateTimed();
     await mergeSameMachine();
+    await sidesDefault();
     await ensureWeekTargets();
     await GP.ensureGoalPlan();
     // Ask the browser not to evict our data.
