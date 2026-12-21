@@ -380,7 +380,6 @@ async function migrateTimed() {
 const SAME_MACHINE = [
   { keep: 'chestPressA', drop: 'machineChestPress', flag: 'merge_chestPress_v1' },
   { keep: 'seatedCableRow', drop: 'cableMachineRow', flag: 'merge_cableRow_v1' },
-  { keep: 'abs_crunch_machine_o0oj', drop: 'machine_crunch_hs5j', flag: 'merge_crunch_v1' },
 ];
 
 // Left and right reps start on for the dumbbell lifts. Runs once; each can be turned off in its edit sheet.
@@ -441,6 +440,33 @@ async function fixSteps() {
   return changed;
 }
 
+// v46 joined the two crunch machines, but they are different machines (30 lb on one, 60 lb on the other).
+// Gives Wednesday's machine its own exercise, sets and targets again. Runs once.
+// Returns the plan slots that moved, so this week's targets can follow.
+async function splitCrunch() {
+  if (await getSetting('splitCrunchV1', false)) return [];
+  const id = 'machine_crunch_hs5j';
+  const from = 'abs_crunch_machine_o0oj';
+  const slotId = `wed_${id}`;
+  const exs = new Map((await getAll('exercises')).map((e) => [e.id, e]));
+  const moved = [];
+  if (exs.has(from) && !exs.has(id) && await getSetting('merge_crunch_v1', false)) {
+    const mine = (r) => r.slotId === slotId && r.exerciseId === from;
+    const back = (r) => ({ ...r, exerciseId: id });
+    const slots = (await getAll('planSlots')).filter((s) => s.id === slotId && s.exerciseId === from);
+    const sets = (await getAll('sets')).filter(mine);
+    if (slots.length || sets.length) {
+      await put('exercises', { ...exs.get(from), id, name: 'Machine Crunch', increment: 5, seat: '' });
+      await putMany('sets', sets.map(back));
+      await putMany('weeklyTargets', (await getAll('weeklyTargets')).filter(mine).map(back));
+      await putMany('planSlots', slots.map((s) => ({ ...back(s), label: 'Machine Crunch' })));
+      moved.push(...slots.map((s) => s.id));
+    }
+  }
+  await setSetting('splitCrunchV1', true);
+  return moved;
+}
+
 async function mergeSameMachine() {
   for (const m of SAME_MACHINE) {
     if (await getSetting(m.flag, false)) continue;
@@ -458,7 +484,7 @@ async function mergeSameMachine() {
   }
 }
 
-return { sidesDefault, mergeSameMachine, fixSetNumbers, fixSteps, migrateTimed, PLAN, HISTORY, DAY_ORDER, getDays, DAY_NAMES, PRESETS, NUTRITION, PLAN_VERSION, buildPlan, seedIfEmpty, migratePlan };
+return { sidesDefault, mergeSameMachine, fixSetNumbers, fixSteps, splitCrunch, migrateTimed, PLAN, HISTORY, DAY_ORDER, getDays, DAY_NAMES, PRESETS, NUTRITION, PLAN_VERSION, buildPlan, seedIfEmpty, migratePlan };
 })();
 
 /* ===== js/progression.js ===== */
@@ -7876,7 +7902,7 @@ __m['js/app.js'] = (function () {
 // Router, tab bar and boot.
 const { openDB, getSetting, setSetting, dateStr } = __m['js/db.js'];
 const { esc, applyFont, applyTheme, applyTextSize } = __m['js/ui.js'];
-const { seedIfEmpty, migratePlan, migrateTimed, mergeSameMachine, fixSetNumbers, fixSteps, sidesDefault } = __m['js/seed.js'];
+const { seedIfEmpty, migratePlan, migrateTimed, mergeSameMachine, fixSetNumbers, fixSteps, splitCrunch, sidesDefault } = __m['js/seed.js'];
 const { ensureWeekTargets, refreshAfterPlanEdit } = __m['js/targets.js'];
 const today = __m['js/screens/today.js'];
 const workout = __m['js/screens/workout.js'];
@@ -7995,7 +8021,8 @@ async function boot() {
     await mergeSameMachine();
     await fixSetNumbers();
     await sidesDefault();
-    const newSteps = await fixSteps();
+    // Split first, or 30 and 60 on two machines would look like jumps on one.
+    const newSteps = [...await splitCrunch(), ...await fixSteps()];
     await ensureWeekTargets();
     if (newSteps.length) await refreshAfterPlanEdit(newSteps);
     await GP.ensureGoalPlan();

@@ -7,6 +7,7 @@
       "title": "Fixes from your own data",
       "items": [
         { "type": "fix", "text": "Moving up now uses the jumps you really make. If your log shows 100, 105 and 110 but the step was set to 10, the step becomes 5, and this week's targets follow." },
+        { "type": "fix", "text": "Machine Crunch on Wednesday and ABS crunch machine on Monday and Friday are two machines again. Each has its own history and target, so Wednesday no longer drops to 30." },
         { "type": "fix", "text": "Average calories and protein no longer count days with only a snack logged. Days under 800 kcal are left out, and it says how many days it used." },
         { "type": "fix", "text": "When you set your own calories, the Goal tab could say you are losing weight while the scale goes up. It now tells you when the scale disagrees." },
         { "type": "fix", "text": "Skipping a set no longer makes a lift look stalled." },

@@ -369,16 +369,29 @@ async def t_same_machine(app):
     db = await pg.evaluate(DB_DUMP)
     check(all(s['exerciseId'] == 'chestPressA' for s in db['sets'] if s['slotId'] == 'fri_machineChestPress'), 'old Friday sets move to the shared chest press')
     check(next(x for x in db['planSlots'] if x['id'] == 'fri_machineChestPress')['exerciseId'] == 'chestPressA', 'Friday is connected after the merge')
-    # Cable row is one machine too. The crunch pair only exists on Mahi's phone, so it is checked the same way.
+    # Cable row is one machine too. The two crunch machines are different, so they must stay apart,
+    # and a phone where v46 joined them gets them split again.
     check(not any(e['id'] == 'cableMachineRow' for e in db['exercises']), 'the second cable row name is merged away')
     check(next(x for x in db['planSlots'] if x['id'] == 'fri_cableMachineRow')['exerciseId'] == 'seatedCableRow', 'Friday cable row uses the same exercise as Wednesday')
-    await pg.evaluate(db_put('exercises', [{'id': 'abs_crunch_machine_o0oj', 'name': 'ABS crunch machine', 'kind': 'weighted', 'increment': 10, 'weightLadder': None, 'notes': ''},
-                                           {'id': 'machine_crunch_hs5j', 'name': 'Machine Crunch', 'kind': 'weighted', 'increment': 5, 'weightLadder': None, 'notes': ''}]))
-    await pg.evaluate(db_put('planSlots', [{**fri, 'id': 'wed_machine_crunch_hs5j', 'day': 'wed', 'exerciseId': 'machine_crunch_hs5j', 'label': 'Machine Crunch', 'order': 20}]))
-    await pg.evaluate(db_put('settings', [{'key': 'merge_crunch_v1', 'value': False}]))
-    await pg.reload(); await pg.wait_for_timeout(800)
+    abs_ = {'id': 'abs_crunch_machine_o0oj', 'name': 'ABS crunch machine', 'kind': 'weighted', 'increment': 10, 'weightLadder': None, 'notes': ''}
+    slot = {**fri, 'sets': 2, 'repMin': 8, 'repMax': 12, 'exerciseId': abs_['id'], 'label': abs_['name'], 'startWeight': 30}
+    await pg.evaluate(db_put('exercises', [abs_]))
+    await pg.evaluate(db_put('planSlots', [{**slot, 'id': 'wed_machine_crunch_hs5j', 'day': 'wed', 'order': 20, 'startWeight': 60},
+                                           {**slot, 'id': 'fri_abs_crunch_machine_o0oj', 'day': 'fri', 'order': 20}]))
+    await pg.evaluate(db_put('sessions', [_session(952, '2026-11-25', 'wed', '2026-11-23'), _session(953, '2026-11-27', 'fri', '2026-11-23')]))
+    await pg.evaluate(db_put('sets', _sets(952, 'wed_machine_crunch_hs5j', abs_['id'], 60, [11, 10], 9520)
+                             + _sets(953, 'fri_abs_crunch_machine_o0oj', abs_['id'], 30, [9, 8], 9530)))
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}, {'key': 'merge_crunch_v1', 'value': True},
+                                          {'key': 'splitCrunchV1', 'value': False}]))
+    ws = datetime.date.fromisoformat(await pg.evaluate("(()=>{const d=new Date();d.setDate(d.getDate()-(d.getDay()+6)%7);return d.toLocaleDateString('en-CA')})()")).isoformat()
+    await pg.evaluate(db_put('weeklyTargets', [{**_target(9520, 'wed_machine_crunch_hs5j', abs_['id'], 30, [10, 9]), 'weekStart': ws}]))
+    await pg.reload(); await pg.wait_for_timeout(900)
     db = await pg.evaluate(DB_DUMP)
-    check(next(x for x in db['planSlots'] if x['id'] == 'wed_machine_crunch_hs5j')['exerciseId'] == 'abs_crunch_machine_o0oj', 'Wednesday crunch joins the other crunch days')
+    check({x['weight']: x['exerciseId'] for x in db['sets'] if x['sessionId'] in (952, 953)} == {60: 'machine_crunch_hs5j', 30: abs_['id']},
+          'the two crunch machines keep their own sets')
+    check(next(x for x in db['planSlots'] if x['id'] == 'wed_machine_crunch_hs5j')['label'] == 'Machine Crunch', 'Wednesday shows its own crunch machine')
+    t = (await _targets(pg, ws)).get('wed_machine_crunch_hs5j') or {}
+    check(t.get('targetWeight') == 60, f'and its target is back at 60 ({t.get("targetWeight")})')
     await app.close('same machine')
     # Friday of the same week starts at the weight from Wednesday (105), read with Wednesday's 6 to 10 range.
     pg = await app.open(when=datetime.datetime(2026, 12, 4, 18, 0), hash='#/today')
