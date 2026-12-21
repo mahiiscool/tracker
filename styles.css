@@ -194,7 +194,9 @@ details.targets summary { min-height: 44px; display: flex; align-items: center; 
 .bannerbtns { display: flex; gap: 8px; margin-top: 8px; }
 .bannerbtns button { flex: 1; min-height: 44px; border-radius: 10px; border: 0; font-weight: 600; font-size: calc(15px * var(--fs)); font-family: inherit; background: var(--raised); color: var(--text); }
 .bannerbtns button:first-child { background: var(--ok); color: var(--on-ok); }
-.exfoot { display: flex; gap: 12px; margin-top: 4px; }
+.exfoot { display: flex; flex-wrap: wrap; gap: 0 14px; margin-top: 4px; }
+.exfoot .link { white-space: nowrap; min-height: 38px; }
+.btn + #cards, .header + .card { margin-top: 12px; }
 textarea.note { width: 100%; padding: 10px 12px; margin-top: 4px; min-height: 64px; }
 
 /* Bottom session bar sits above the tab bar */

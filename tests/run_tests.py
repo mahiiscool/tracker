@@ -414,14 +414,237 @@ async def t_sides(app):
     check(not any(x.get('repsL') for x in db['sets'] if x['exerciseId'] != 'lateralRaise' and x['completed']), 'two arm lifts are unchanged')
     await app.close('left and right')
 
-TESTS = [t_sides, t_same_machine, t_check_updates, t_targets, t_scorecard_unfinished, t_seat, t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
+async def _slots(pg):
+    return {x['id']: x for x in (await pg.evaluate(DB_DUMP))['planSlots']}
+
+async def _targets(pg, ws='2026-11-30'):
+    return {x['slotId']: x for x in (await pg.evaluate(DB_DUMP))['weeklyTargets'] if x['weekStart'] == ws}
+
+FRIDAY = datetime.datetime(2026, 12, 4, 18, 0)
+
+def _target(id, slot, ex, weight, reps, overridden=False):
+    return {'id': id, 'weekStart': '2026-11-30', 'slotId': slot, 'exerciseId': ex, 'overridden': overridden, 'targetWeight': weight,
+            'targetReps': reps, 'totalRepGoal': sum(reps), 'suggestion': None, 'note': ''}
+
+async def t_other_day_reps(app):
+    # Friday's target was built for 90 lb. Wednesday was 105 for 7 and 7, so Friday must not ask for 105 x 12.
+    pg = await app.open(when=FRIDAY, hash='#/privacy')
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}]))
+    await pg.evaluate(db_put('weeklyTargets', [_target(9700, 'fri_machineChestPress', 'chestPressA', 90, [12, 12, 11]),
+                                               _target(9701, 'fri_lateralRaise', 'lateralRaise', 12, [15, 15, 15], True),
+                                               _target(9702, 'mon_hammerCurl', 'hammerCurl', 25, [10, 10, 10])]))
+    await pg.evaluate(db_put('sessions', [_session(971, '2026-12-02', 'wed', '2026-11-30', finished=False)]))
+    await pg.evaluate(db_put('sets', _sets(971, 'wed_chestPressA', 'chestPressA', 105, [7, 7, 6], 9700)
+                             + _sets(971, 'wed_lateralRaise', 'lateralRaise', 7.5, [8, 8], 9710)))
+    await app.go('#/workout/fri', 900)
+    t = await _targets(pg)
+    check(t['fri_machineChestPress']['targetWeight'] == 105 and t['fri_machineChestPress']['targetReps'] == [8, 8, 7],
+          f"a target moved to another day's weight gets reps for that weight ({t['fri_machineChestPress']['targetReps']})")
+    card = pg.locator('.ex[data-slot="fri_lateralRaise"]')
+    check(await card.locator('[data-f="weight"]').first.input_value() == '12', 'a target typed by hand fills the boxes too')
+    await app.close('other day reps')
+
+async def t_finish_sync(app):
+    # Finish on Friday: Monday is already done, so its target stays. A hand edit on Wednesday stays too.
+    pg = await app.open(when=FRIDAY, hash='#/privacy')
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}]))
+    await pg.evaluate(db_put('weeklyTargets', [_target(9800, 'mon_wristCurl', 'wristCurl', 15, [14, 14, 14]),
+                                               _target(9801, 'wed_wristCurl', 'wristCurl', 16, [14, 14], True),
+                                               _target(9802, 'fri_wristCurl', 'wristCurl', 15, [14, 14])]))
+    await pg.evaluate(db_put('sessions', [_session(981, '2026-11-30', 'mon', '2026-11-30')]))
+    await pg.evaluate(db_put('sets', _sets(981, 'mon_wristCurl', 'wristCurl', 15, [13, 13, 13], 9800)))
+    await app.go('#/workout/fri', 900)
+    card = pg.locator('.ex[data-slot="fri_wristCurl"]')
+    await card.locator('[data-f="weight"]').first.fill('20')
+    await card.locator('[data-f="reps"]').first.fill('12')
+    await card.locator('[data-act="check"]').first.click(); await pg.wait_for_timeout(200)
+    # A second set typed but never checked, and a left and right set too.
+    card = pg.locator('.ex[data-slot="fri_wristCurl"]')
+    await card.locator('[data-f="weight"]').nth(1).fill('20'); await card.locator('[data-f="reps"]').nth(1).fill('11')
+    lat = pg.locator('.ex[data-slot="fri_lateralRaise"]')
+    await lat.locator('[data-f="weight"]').first.fill('10'); await lat.locator('[data-f="repsL"]').first.fill('9')
+    await pg.wait_for_timeout(200)
+    asked = []
+    async def yes(d):
+        asked.append(d.message); await d.accept()
+    pg.on('dialog', yes)
+    await pg.clock.fast_forward(9 * 3600 * 1000)
+    await pg.click('[data-act="finish"]'); await pg.wait_for_timeout(700)
+    t = await _targets(pg)
+    check(t['mon_wristCurl']['targetWeight'] == 15, 'finishing Friday does not rewrite the goal of a day already done')
+    check(t['wed_wristCurl']['targetWeight'] == 16, 'finishing Friday keeps a target typed by hand')
+    check(any('typed reps for 2 sets' in m for m in asked), f'Finish asks about sets typed but not checked ({asked})')
+    db = await pg.evaluate(DB_DUMP)
+    got = sorted(x['reps'] for x in db['sets'] if x['slotId'] in ('fri_wristCurl', 'fri_lateralRaise') and x['completed'])
+    check(got == [9, 11, 12], f'and logs them ({got})')
+    check('540' not in await pg.inner_text('.stats'), 'tapping Finish hours later does not count as workout time')
+    await app.close('finish sync')
+
+async def t_opened_early(app):
+    # Friday was opened on Monday just to look. Wednesday changed the weight. Friday's empty boxes must follow.
+    pg = await app.open(when=FRIDAY, hash='#/privacy')
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}]))
+    await pg.evaluate(db_put('sessions', [_session(991, '2026-11-30', 'fri', '2026-11-30', finished=False),
+                                          _session(992, '2026-12-02', 'wed', '2026-11-30')]))
+    stale = [{**r, 'reps': None, 'completed': False, 'failure': False} for r in _sets(991, 'fri_machineChestPress', 'chestPressA', 90, [1, 1, 1], 9900)]
+    await pg.evaluate(db_put('sets', stale + _sets(992, 'wed_chestPressA', 'chestPressA', 105, [7, 7, 7], 9910)))
+    await app.go('#/workout/fri', 900)
+    card = pg.locator('.ex[data-slot="fri_machineChestPress"]')
+    w = [await x.input_value() for x in await card.locator('[data-f="weight"]').all()]
+    check(w == ['105', '105', '105'], f'boxes filled in early follow the new target ({w})')
+    # A weight you typed yourself is kept.
+    await card.locator('[data-f="weight"]').first.fill('95'); await pg.wait_for_timeout(200)
+    await app.go('#/today'); await app.go('#/workout/fri', 900)
+    w = await pg.locator('.ex[data-slot="fri_machineChestPress"] [data-f="weight"]').first.input_value()
+    check(w == '95', f'a weight you typed stays ({w})')
+    await app.close('opened early')
+
+async def t_set_numbers(app):
+    # Finish with set 1 skipped, then reopen: numbers must be 1, 2, 3 and never 2, 2, 3.
+    pg = await app.open(when=WEDNESDAY, hash='#/privacy')
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}, {'key': 'setNumbersV1', 'value': False}]))
+    await pg.evaluate(db_put('sessions', [_session(995, '2026-12-02', 'wed', '2026-11-30'), _session(996, '2026-11-25', 'wed', '2026-11-23')]))
+    one = [{**_sets(995, 'wed_cableCurl', 'cableCurl', 44, [8], 9950)[0], 'setNumber': 2}]
+    dup = [{**r, 'setNumber': n} for r, n in zip(_sets(996, 'wed_cableCurl', 'cableCurl', 44, [8, 9, 4], 9960), [2, 2, 3])]
+    await pg.evaluate(db_put('sets', one + dup))
+    await pg.reload(); await pg.wait_for_timeout(700)
+    db = await pg.evaluate(DB_DUMP)
+    old = sorted(((x['setNumber'], x['reps']) for x in db['sets'] if x['sessionId'] == 996))
+    check(old == [(1, 8), (2, 9), (3, 4)], f'old doubled set numbers are repaired ({old})')
+    await app.go('#/workout/wed')
+    await pg.click('[data-act="reopen"]'); await pg.wait_for_timeout(600)
+    nums = await pg.locator('.ex[data-slot="wed_cableCurl"] .setnum').all_inner_texts()
+    check(nums == ['1', '2', '3'], f'reopening fills the missing set number ({nums})')
+    await app.close('set numbers')
+
+async def t_plan_edit(app):
+    # Wednesday is 6 to 10 and Friday is 8 to 12 on the same machine. Saving a seat must not change Friday.
+    pg = await app.open(when=WEDNESDAY, hash='#/privacy')
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}]))
+    s = await _slots(pg)
+    await pg.evaluate(db_put('planSlots', [{**s['fri_machineChestPress'], 'repMin': 8, 'repMax': 12}]))
+    await app.go('#/workout'); await app.go('#/settings')
+    before = (await _targets(pg))['wed_chestPressA']['targetReps']
+    await pg.click('[data-act="edit"][data-slot="wed_chestPressA"]')
+    await pg.fill('#e-seat', '5'); await pg.click('.sheet [data-act="save"]'); await pg.wait_for_timeout(500)
+    s = await _slots(pg)
+    check((s['fri_machineChestPress']['repMin'], s['fri_machineChestPress']['repMax']) == (8, 12), 'saving a seat keeps the other day\'s rep range')
+    await pg.click('[data-act="edit"][data-slot="wed_chestPressA"]')
+    await pg.fill('#e-sets', '2'); await pg.click('.sheet [data-act="save"]'); await pg.wait_for_timeout(500)
+    after = (await _targets(pg))['wed_chestPressA']['targetReps']
+    check(len(before) == 3 and len(after) == 2, f'changing the sets changes this week\'s target ({before} to {after})')
+    await app.close('plan edit')
+
+async def t_goal_numbers(app):
+    pg = await app.open(when=WEDNESDAY, hash='#/privacy')
+    plan = {'startDate': '2026-11-23', 'startWeight': 155.2, 'targetWeight': 161.5, 'deadline': '2027-06-20', 'pace': 'steady',
+            'maintenance': 2450, 'protein': 155, 'stairSessions': 0, 'stairMinutes': 30, 'holdStairSessions': 2, 'kcalPerStairMin': 9,
+            'floorKcal': 1900, 'createdAt': '2026-11-23', 'maintHistory': [], 'goalType': 'bulk', 'name': 'Lean build',
+            'cardioLabel': 'Stair master', 'customChecked': True, 'custom': {'kcal': 2400, 'protein': 155, 'since': '2026-11-26'}}
+    await pg.evaluate(db_put('settings', [{'key': 'goalPlan', 'value': plan}, {'key': 'baselineWeek', 'value': '2026-11-02'}]))
+    await pg.evaluate(db_put('nutritionTargets', [
+        {'id': 50, 'effectiveDate': '2026-11-10', 'kcal': 1800, 'protein': 160, 'fat': 54, 'carbs': 173, 'reason': 'Goal plan week 1'},
+        {'id': 51, 'effectiveDate': '2026-11-26', 'kcal': 2400, 'protein': 155, 'fat': 72, 'carbs': 283, 'reason': 'Manual change'}]))
+    await pg.evaluate(db_put('sessions', [{**_session(921, '2026-12-02', 'wed', '2026-11-30'), 'comboDays': ['mon', 'wed'], 'comboSlotIds': []}]))
+    await pg.evaluate(db_put('sets', _sets(921, 'wed_cableCurl', 'cableCurl', 44, [10], 9210)))
+    await app.go('#/goal')
+    kcal = await pg.evaluate("[...document.querySelectorAll('.wkrow')].slice(0,4).map(r=>r.children[3].textContent)")
+    check(kcal == ['2400'] * 4, f'the week table shows the calories really set, not an old plan ({kcal})')
+    body = await pg.inner_text('body')
+    check('2 of 3' in body.split('Lifting sessions', 1)[1][:20], 'a combined workout counts for both days')
+    await app.go('#/settings')
+    check(await pg.locator('[data-act="recalc"]').count() == 0, 'no recalculate button that the goal plan would undo')
+    await app.close('goal numbers')
+
+async def t_rep_goal_no_seconds(app):
+    pg = await app.open(when=WEDNESDAY, hash='#/privacy')
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}]))
+    await pg.evaluate(db_put('exercises', [{'id': 'plank', 'name': 'Plank', 'kind': 'bodyweight', 'increment': 5, 'weightLadder': None, 'notes': '', 'timed': True}]))
+    s = await _slots(pg)
+    await pg.evaluate(db_put('planSlots', [{**s['wed_cableCurl'], 'id': 'wed_plank', 'exerciseId': 'plank', 'label': 'Plank', 'sets': 2, 'startWeight': None}]))
+    await pg.evaluate(db_put('weeklyTargets', [_target(9300, 'wed_plank', 'plank', None, [5000, 5000])]))
+    await app.go('#/workout')
+    db = await pg.evaluate(DB_DUMP)
+    want = sum(t['totalRepGoal'] or 0 for t in db['weeklyTargets'] if t['weekStart'] == '2026-11-30' and t['slotId'] != 'wed_plank')
+    check(f'{want} rep goal' in await pg.inner_text('#app'), 'plank seconds stay out of the weekly rep goal')
+    await app.go('#/today')
+    check(f'Week goal {want} reps' in await pg.inner_text('#app'), 'and out of the goal on Today')
+    await app.close('rep goal')
+
+async def t_food_polish(app):
+    pg = await app.open(when=WEDNESDAY, hash='#/food')
+    await pg.fill('#q-kcal', '700'); await pg.fill('#q-pro', '170')
+    await pg.check('#q-preset'); await pg.click('[data-act="quick"]'); await pg.wait_for_timeout(300)
+    db = await pg.evaluate(DB_DUMP)
+    check(not db['foodEntries'], 'Save as preset with no name asks for the name')
+    await pg.fill('#q-name', 'Shake')
+    await pg.evaluate("const b=document.querySelector('[data-act=\"quick\"]');b.click();b.click()"); await pg.wait_for_timeout(400)
+    db = await pg.evaluate(DB_DUMP)
+    check(len(db['foodEntries']) == 1 and any(p['name'] == 'Shake' for p in db['foodPresets']), 'a double tap on Add logs once')
+    check(await pg.locator('.ringbox').nth(1).locator('.low').count() == 0, 'going past the protein goal is not a warning')
+    await pg.click('[data-act="prev"]'); await pg.wait_for_timeout(300)
+    await pg.click('#tabbar a[data-tab="today"]'); await pg.wait_for_timeout(500)
+    await pg.click('#tabbar a[data-tab="food"]'); await pg.wait_for_timeout(500)
+    check('Today' in await pg.inner_text('.datebar'), 'coming back to Food starts on today')
+    await app.close('food polish')
+
+async def t_slow_network(app):
+    # The update list is slow. The screen must not jump to the top or put the card on another tab.
+    pg = await app.open(when=WEDNESDAY, hash='#/privacy')
+    async def slow(route):
+        await asyncio.sleep(1.2)
+        try: await route.continue_()
+        except Exception: pass
+    await pg.route('**/changelog.json', slow)
+    await pg.reload(); await pg.wait_for_timeout(500)
+    await pg.evaluate("location.hash='#/today'"); await pg.wait_for_timeout(500)
+    await pg.evaluate("window.scrollTo(0, 300)"); await pg.wait_for_timeout(1500)
+    check(await pg.evaluate("window.scrollY") > 100, 'the page does not jump to the top when the update list loads')
+    await pg.reload(); await pg.wait_for_timeout(400)
+    await pg.evaluate("location.hash='#/weight'"); await pg.wait_for_timeout(1700)
+    check(await pg.inner_text('h1') == 'Weight' and await pg.locator('#whatsnew').count() == 0, 'the update card stays off other tabs')
+    # Two tabs tapped fast: the last one wins.
+    for _ in range(3):
+        await pg.evaluate("location.hash='#/goal'"); await pg.evaluate("location.hash='#/weight'"); await pg.wait_for_timeout(400)
+        check(await pg.inner_text('h1') == 'Weight', 'the last tab tapped is the one shown')
+    await app.close('slow network')
+
+async def t_sides_old_sets(app):
+    # A set logged before left and right was on shows its reps in both boxes, and editing one side works.
+    pg = await app.open(when=WEDNESDAY, hash='#/privacy')
+    await pg.evaluate(db_put('sessions', [_session(931, '2026-12-02', 'wed', '2026-11-30', finished=False)]))
+    await pg.evaluate(db_put('sets', _sets(931, 'wed_lateralRaise', 'lateralRaise', 7.5, [8], 9310)))
+    await app.go('#/workout/wed')
+    card = pg.locator('.ex[data-slot="wed_lateralRaise"]')
+    check(await card.locator('[data-f="repsL"]').first.input_value() == '8', 'an older set shows its reps on both sides')
+    await card.locator('[data-f="repsR"]').first.fill('6'); await pg.wait_for_timeout(300)
+    row = next(x for x in (await pg.evaluate(DB_DUMP))['sets'] if x['id'] == 9310)
+    check((row['repsL'], row['repsR'], row['reps']) == (8, 6, 6), 'editing one side of it updates the reps')
+    await app.close('older sides')
+
+async def t_fits_the_phone(app):
+    pg = await app.open(WEDNESDAY)
+    # With a week logged, every button under an exercise shows, Refresh target included.
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}]))
+    await pg.evaluate(db_put('sessions', [_session(9400, '2026-11-23', 'mon', '2026-11-23')]))
+    await pg.evaluate(db_put('sets', _sets(9400, 'mon_dips', 'dips', None, [8, 8, 8], 9400)))
+    for day in ['mon', 'wed', 'fri']:
+        await app.go(f'#/workout/{day}')
+        over = await pg.evaluate("document.documentElement.scrollWidth - innerWidth")
+        out = await pg.evaluate("[...document.querySelectorAll('.exfoot button')].filter(b => b.getBoundingClientRect().right > innerWidth).length")
+        check(over <= 0 and out == 0, f'{day} workout fits the screen width ({over}px over, {out} buttons cut off)')
+    await app.close('fits the phone')
+
+TESTS = [t_fits_the_phone, t_other_day_reps, t_finish_sync, t_opened_early, t_set_numbers, t_plan_edit, t_goal_numbers, t_rep_goal_no_seconds,
+         t_food_polish, t_slow_network, t_sides_old_sets, t_sides, t_same_machine, t_check_updates, t_targets, t_scorecard_unfinished, t_seat, t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
          t_report_midweek, t_broken_card_isolated, t_backup_roundtrip]
 
 async def main():
     srv, url = serve()
     async with async_playwright() as p:
         browser = await p.chromium.launch()
-        for t in TESTS:
+        names = sys.argv[1:]  # optional: only run the tests named on the command line
+        for t in [x for x in TESTS if not names or x.__name__ in names]:
             print(t.__name__)
             try:
                 await t(App(browser, url))

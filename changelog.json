@@ -2,6 +2,27 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v49",
+      "date": "2026-12-21",
+      "title": "Big bug check",
+      "items": [
+        { "type": "fix", "text": "Adding a set could save two sets with the same number, so the order got mixed up. Set numbers are now always right, and old ones are repaired once." },
+        { "type": "fix", "text": "When the same machine is on two days, the second day now gets rep goals that fit the weight from the first day. Before, it took the new weight but kept the old reps." },
+        { "type": "fix", "text": "Finish now asks about sets you typed but did not check. Before, they were left out without a word." },
+        { "type": "fix", "text": "Changing sets, reps or steps in your plan now updates this week's targets for days you have not done yet. Targets you set by hand stay." },
+        { "type": "fix", "text": "Plank seconds no longer count as reps in the weekly rep goal, so that number is lower and honest now." },
+        { "type": "fix", "text": "The week by week plan on the Goal tab shows the calories you really had set each week. Before, some past weeks showed an old plan number." },
+        { "type": "fix", "text": "A combined workout now counts for every day it covers on the Goal tab." },
+        { "type": "fix", "text": "Assisted lifts now count less help as progress." },
+        { "type": "fix", "text": "Tapping Save, Add or Finish twice fast no longer saves things twice." },
+        { "type": "fix", "text": "A slow connection no longer holds up the Goal and Today tabs or makes them jump to the top." },
+        { "type": "fix", "text": "The buttons under Dips, Chin up, Plank and other bodyweight moves ran off the side of the screen. They now fit." },
+        { "type": "change", "text": "Food opens on today when you come from another tab. The protein ring turns green once you pass your goal." },
+        { "type": "change", "text": "Progress shows left and right reps, and averages use your last 7 full days." },
+        { "type": "change", "text": "The Recalculate card in Settings is hidden while a goal plan runs, because the plan always undid it." }
+      ]
+    },
+    {
       "version": "v48",
       "date": "2026-12-18",
       "title": "Left and right reps",

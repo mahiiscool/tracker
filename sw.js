@@ -1,7 +1,7 @@
 // Service worker: caches every app file so the app opens with no signal.
 // To ship an update, bump VERSION. Old caches are deleted on activate.
 // Bump this number every time you push a change. Phones then show "Update available".
-const VERSION = 'v48';
+const VERSION = 'v49';
 const CACHE = 'tracker-' + VERSION;
 
 const ASSETS = [
@@ -34,7 +34,7 @@ self.addEventListener('message', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('tracker-') && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -48,7 +48,8 @@ self.addEventListener('fetch', (event) => {
   if (new URL(req.url).pathname.endsWith('/changelog.json')) {
     event.respondWith(
       fetch(req, { cache: 'no-store' })
-        .then((res) => { const copy = res.clone(); caches.open(CACHE).then((c) => c.put('changelog.json', copy)); return res; })
+        // Only good answers are kept, so an error page never replaces a working copy.
+        .then((res) => { if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put('changelog.json', copy)); } return res; })
         .catch(() => caches.match('changelog.json'))
     );
     return;
@@ -59,8 +60,7 @@ self.addEventListener('fetch', (event) => {
       if (hit) return hit;
       return fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(req, copy));
+          if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
           return res;
         })
         .catch(() => (req.mode === 'navigate' ? caches.match('index.html') : Response.error()));
