@@ -635,7 +635,49 @@ async def t_fits_the_phone(app):
         check(over <= 0 and out == 0, f'{day} workout fits the screen width ({over}px over, {out} buttons cut off)')
     await app.close('fits the phone')
 
-TESTS = [t_fits_the_phone, t_other_day_reps, t_finish_sync, t_opened_early, t_set_numbers, t_plan_edit, t_goal_numbers, t_rep_goal_no_seconds,
+async def t_real_data(app):
+    # Things a real backup showed: half logged days, a step size bigger than the jumps really used, old notes.
+    pg = await app.open(when=WEDNESDAY, hash='#/privacy')
+    s = await _slots(pg)
+    ex = next(x for x in (await pg.evaluate(DB_DUMP))['exercises'] if x['id'] == 'chestPressA')
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}, {'key': 'stepsV1', 'value': False}]))
+    await pg.evaluate(db_put('exercises', [{**ex, 'increment': 10}]))
+    await pg.evaluate(db_put('planSlots', [{**s['wed_chestPressA'], 'repMin': 6, 'repMax': 10,
+                                            'notes': 'Last time two 45 lb plates. Log the total plate weight loaded.'},
+                                           {**s['wed_cableCurl'], 'notes': 'Superset with some gone lift'}]))
+    await pg.evaluate(db_put('sessions', [_session(9500, '2026-11-18', 'wed', '2026-11-16'), _session(9501, '2026-11-25', 'wed', '2026-11-23')]))
+    await pg.evaluate(db_put('sets', _sets(9500, 'wed_chestPressA', 'chestPressA', 100, [10, 8, 8], 9500)
+                             + _sets(9501, 'wed_chestPressA', 'chestPressA', 105, [10, 8, 8], 9510)))
+    await pg.evaluate(db_put('weeklyTargets', [_target(9500, 'wed_chestPressA', 'chestPressA', 115, [6, 6, 6])]))
+    food = lambda i, d, k, p: {'id': i, 'date': d, 'time': '10:00', 'name': 'x', 'kcal': k, 'protein': p, 'carbs': 0, 'fat': 0, 'presetId': None}
+    await pg.evaluate(db_put('foodEntries', [food(1, '2026-11-29', 270, 0), food(2, '2026-11-30', 2000, 150)]))
+    await pg.reload(); await pg.wait_for_timeout(900)
+    db = await pg.evaluate(DB_DUMP)
+    check(next(x for x in db['exercises'] if x['id'] == 'chestPressA')['increment'] == 5, 'a step bigger than the jumps really used gets smaller')
+    check((await _targets(pg))['wed_chestPressA']['targetWeight'] == 110, 'and this week moves up by the smaller step')
+    await app.go('#/workout/wed')
+    text = await pg.inner_text('#app')
+    check('some gone lift' not in text and 'two 45 lb' not in text, 'old notes about lifts no longer there are gone')
+    await app.go('#/progress'); await pg.click('#app button:has-text("Body")'); await pg.wait_for_timeout(400)
+    check('CHECK INS' in (await pg.inner_text('#app')).upper(), 'the Body part of Progress opens')
+    await pg.click('#app button:has-text("Food")'); await pg.wait_for_timeout(400)
+    text = await pg.inner_text('#app')
+    check('2000' in text and 'average of 1 full day' in text, 'half logged days stay out of the average')
+    await app.close('real data')
+
+async def t_skipped_set_no_stall(app):
+    # 10, 8 with the third set skipped beats 9, 8, 7 set by set, so it is not a stall.
+    pg = await app.open(when=WEDNESDAY, hash='#/privacy')
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}]))
+    await pg.evaluate(db_put('sessions', [_session(9600, '2026-11-18', 'wed', '2026-11-16'), _session(9601, '2026-11-25', 'wed', '2026-11-23')]))
+    await pg.evaluate(db_put('sets', _sets(9600, 'wed_cableCurl', 'cableCurl', 44, [9, 8, 7], 9600)
+                             + _sets(9601, 'wed_cableCurl', 'cableCurl', 44, [10, 8], 9610)))
+    await pg.reload(); await pg.wait_for_timeout(900)
+    t = (await _targets(pg))['wed_cableCurl']
+    check(t['targetWeight'] == 44 and not t['suggestion'], f'a skipped set is not called a stall ({t["note"]})')
+    await app.close('skipped set')
+
+TESTS = [t_real_data, t_skipped_set_no_stall, t_fits_the_phone, t_other_day_reps, t_finish_sync, t_opened_early, t_set_numbers, t_plan_edit, t_goal_numbers, t_rep_goal_no_seconds,
          t_food_polish, t_slow_network, t_sides_old_sets, t_sides, t_same_machine, t_check_updates, t_targets, t_scorecard_unfinished, t_seat, t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
          t_report_midweek, t_broken_card_isolated, t_backup_roundtrip]
 

@@ -198,7 +198,7 @@ const PLAN = {
   ]},
   wed: { title: "Upper A", subtitle: "chest lead, plus legs and abs", slots: [
     { ex: "dbRdl",              name: "Dumbbell Romanian deadlift",        kind: "weighted",   sets: 3, repMin: 8,  repMax: 12, startWeight: null },
-    { ex: "chestPressA",        name: "Plate loaded chest press",          kind: "weighted",   sets: 3, repMin: 6,  repMax: 10, startWeight: 90, notes: "Last time two 45 lb plates. Log the total plate weight loaded." },
+    { ex: "chestPressA",        name: "Plate loaded chest press",          kind: "weighted",   sets: 3, repMin: 6,  repMax: 10, startWeight: 90, notes: "Log the total plate weight loaded." },
     { ex: "machineShoulderPress",name:"Machine shoulder press",            kind: "weighted",   sets: 2, repMin: 8,  repMax: 12, startWeight: null },
     { ex: "seatedCableRow",     name: "Seated cable row",                  kind: "weighted",   sets: 3, repMin: 6,  repMax: 10, startWeight: 90 },
     { ex: "lowHighCableFly",    name: "Low to high cable fly",             kind: "weighted",   sets: 3, repMin: 10, repMax: 15, startWeight: null },
@@ -413,6 +413,34 @@ async function fixSetNumbers() {
   await setSetting('setNumbersV1', true);
 }
 
+// Weights you really used show how small the jumps on a machine are. When they are closer together than
+// the step in the plan (100, 105, 110 with a step of 10), the step gets smaller. Runs once.
+// Returns the plan slots whose step changed, so this week's targets can follow.
+async function fixSteps() {
+  if (await getSetting('stepsV1', false)) return [];
+  const used = new Map();
+  for (const r of await getAll('sets')) {
+    if (!r.completed || !(r.weight > 0)) continue;
+    if (!used.has(r.exerciseId)) used.set(r.exerciseId, new Set());
+    used.get(r.exerciseId).add(r.weight);
+  }
+  const slots = await getAll('planSlots');
+  const changed = [];
+  for (const e of await getAll('exercises')) {
+    if (e.kind !== 'weighted' || (e.weightLadder || []).length || !(e.increment > 5)) continue;
+    const ws = [...(used.get(e.id) || [])].sort((a, b) => a - b);
+    const gaps = ws.slice(1).map((w, i) => Math.round((w - ws[i]) * 100) / 100).filter((g) => g >= 5);
+    const step = gaps.length ? Math.min(...gaps) : null;
+    if (step === null || step >= e.increment) continue;
+    await put('exercises', { ...e, increment: step });
+    changed.push(...slots.filter((s) => s.exerciseId === e.id).map((s) => s.id));
+  }
+  const old = 'Last time two 45 lb plates. Log the total plate weight loaded.';
+  await putMany('planSlots', slots.filter((s) => s.notes === old).map((s) => ({ ...s, notes: 'Log the total plate weight loaded.' })));
+  await setSetting('stepsV1', true);
+  return changed;
+}
+
 async function mergeSameMachine() {
   for (const m of SAME_MACHINE) {
     if (await getSetting(m.flag, false)) continue;
@@ -430,7 +458,7 @@ async function mergeSameMachine() {
   }
 }
 
-return { sidesDefault, mergeSameMachine, fixSetNumbers, migrateTimed, PLAN, HISTORY, DAY_ORDER, getDays, DAY_NAMES, PRESETS, NUTRITION, PLAN_VERSION, buildPlan, seedIfEmpty, migratePlan };
+return { sidesDefault, mergeSameMachine, fixSetNumbers, fixSteps, migrateTimed, PLAN, HISTORY, DAY_ORDER, getDays, DAY_NAMES, PRESETS, NUTRITION, PLAN_VERSION, buildPlan, seedIfEmpty, migratePlan };
 })();
 
 /* ===== js/progression.js ===== */
@@ -511,7 +539,9 @@ function stalled(lastSets, prevSets, W, repMin) {
   if (!prevSets || !prevSets.length) return false;
   const atW = (sets) => sets.filter((s) => (s.weight ?? 0) === W);
   const bad = (sets) => atW(sets).some((s) => s.reps < repMin);
-  const sum = (sets) => atW(sets).reduce((a, s) => a + (s.reps || 0), 0);
+  // A set you skipped is not a drop, so only as many sets as both sessions have are compared.
+  const both = Math.min(atW(lastSets).length, atW(prevSets).length);
+  const sum = (sets) => atW(sets).slice(0, both).reduce((a, s) => a + (s.reps || 0), 0);
   return bad(lastSets) && bad(prevSets) && sum(lastSets) <= sum(prevSets);
 }
 
@@ -1315,6 +1345,9 @@ async function targetFor(date, rows = null) {
   return cur || { kcal: 2300, protein: 160, fat: 70, carbs: 258 };
 }
 
+// Under this, only part of the day was logged, so the day is left out of averages.
+const FULL_DAY_KCAL = 800;
+
 async function foodTotals() {
   const m = new Map();
   for (const e of await getAll('foodEntries')) {
@@ -1378,7 +1411,7 @@ async function liftData() {
   return { sessions, exercises, slots, byEx, sessionsByEx, weekly, goals };
 }
 
-return { dailyWeights, avgWindow, movingAvg, waistEntries, targetFor, foodTotals, liftData };
+return { dailyWeights, avgWindow, movingAvg, waistEntries, targetFor, FULL_DAY_KCAL, foodTotals, liftData };
 })();
 
 /* ===== js/autotargets.js ===== */
@@ -1566,7 +1599,7 @@ __m['js/goalplan.js'] = (function () {
 // The math itself lives in goalplan-core.js so the print view and PDF use the same numbers.
 // A goal can be a cut, a lean bulk or a hold, and anyone using the app can have their own.
 const { getAll, put, getSetting, setSetting, dateStr } = __m['js/db.js'];
-const { dailyWeights, foodTotals, targetFor } = __m['js/stats.js'];
+const { dailyWeights, foodTotals, targetFor, FULL_DAY_KCAL } = __m['js/stats.js'];
 const { getDays, DAY_NAMES } = __m['js/seed.js'];
 const G = window.GoalCore;
 
@@ -1764,7 +1797,7 @@ async function weekStats(plan, wk, today) {
   let kcalSum = 0;
   for (let d = wk.start; d <= end; d = G.addDays(d, 1)) {
     const f = food.get(d);
-    if (!f || f.kcal < 800) continue;
+    if (!f || f.kcal < FULL_DAY_KCAL) continue;
     const t = await targetFor(d, rows);
     logged += 1;
     kcalSum += f.kcal;
@@ -3001,7 +3034,7 @@ function planWhy(plan, wk, sched) {
 // When you set your own calories: what they mean for your weekly pace.
 //   change per day = your kcal - maintenance - cardio kcal per day
 //   lb per week = change per day x 7 / 3500
-function customWhy(plan, wk, sched, cur) {
+function customWhy(plan, wk, sched, cur, proj) {
   const c = plan.custom;
   const cardio = (plan.cardioLabel || 'Cardio').toLowerCase();
   const perDay = Math.round(sched.stairPerDay);
@@ -3013,7 +3046,11 @@ function customWhy(plan, wk, sched, cur) {
   else pace = `, so that is a ${net < 0 ? 'deficit' : 'surplus'} of about ${Math.abs(net)} kcal a day, around ${n1(Math.abs(lbWk))} lb a week ${net < 0 ? 'down' : 'up'}.`;
   const plans = wk.phase === 'hold' ? ` The plan would have you at ${wk.kcal} kcal.` : ` The plan suggests ${wk.kcal} kcal for ${n1(wk.rate)} lb a week.`;
   const fast = net < 0 && cur && Math.abs(lbWk) > cur * 0.01 ? ' Losing more than 1% of your body weight a week makes it harder to keep muscle, so watch your lifts.' : '';
-  return base + pace + plans + fast;
+  // proj.lbPerWeek is positive toward the goal. Say so when the scale moves the other way from this estimate.
+  const real = proj && Number.isFinite(proj.lbPerWeek) ? proj.lbPerWeek * sched.dir : 0;
+  const clash = Math.abs(real) >= 0.2 && Math.abs(net) >= 50 && Math.sign(real) !== Math.sign(net)
+    ? ` But your scale is going ${real > 0 ? 'up' : 'down'} about ${n1(Math.abs(real))} lb a week. Trust the scale: ${real > 0 ? 'you likely eat more than you log, or your maintenance is lower than this' : 'you likely eat less than this, or your maintenance is higher'}.` : '';
+  return base + pace + clash + plans + fast;
 }
 
 function nextWeekHtml(plan, sched, wk) {
@@ -3145,7 +3182,7 @@ async function render(el) {
         <div><b>${custom ? custom.protein : wk.protein}</b><span>g protein</span></div>
         <div><b>${n1(wk.checkpoint)}</b><span>lb by Sunday</span></div>
       </div>
-      <div class="small muted" style="margin-top:12px;line-height:1.45">${custom ? customWhy(plan2, wk, sched, cur) : planWhy(plan2, wk, sched)}</div>
+      <div class="small muted" style="margin-top:12px;line-height:1.45">${custom ? customWhy(plan2, wk, sched, cur, proj) : planWhy(plan2, wk, sched)}</div>
       ${finished ? '' : nextWeekHtml(plan2, sched, wk)}
       ${s ? `
       <div style="margin-top:12px">
@@ -4795,6 +4832,16 @@ function rowState(slot, ex, tgt, r, idx) {
   return 'done below';
 }
 
+// A superset note only helps while that exercise is still in this workout.
+function slotNote(slot) {
+  const m = /^superset with (.+)$/i.exec((slot.notes || '').trim());
+  if (!m) return slot.notes || '';
+  const want = m[1].trim().toLowerCase();
+  const here = S.slots.some((s) => s.id !== slot.id && [s.label, (S.exercises.get(s.exerciseId) || {}).name]
+    .some((n) => String(n || '').toLowerCase() === want));
+  return here ? slot.notes : '';
+}
+
 function cardHtml(slot) {
   const ex = S.exercises.get(slot.exerciseId);
   const rows = S.sets.filter((r) => r.slotId === slot.id).sort((a, b) => a.setNumber - b.setNumber);
@@ -4803,13 +4850,13 @@ function cardHtml(slot) {
   const showW = ex.kind !== 'bodyweight' || S.showWeight.has(ex.id) || rows.some((r) => r.weight > 0);
   const wLabel = ex.kind === 'assisted' ? 'Assist lb' : 'Weight lb';
 
+  const last = lastEntry(slot.exerciseId);
   const badges = [
     slot.amrap ? '<span class="badge">AMRAP</span>' : '',
     slot.partialsOnLastSet ? '<span class="badge">Half reps on last set</span>' : '',
-    slot.defaultScheme ? '<span class="badge warn">Set your scheme</span>' : '',
+    slot.defaultScheme && !last ? '<span class="badge warn">Set your scheme</span>' : '',
   ].join('');
 
-  const last = lastEntry(slot.exerciseId);
   const lastLine = last
     ? `Last: ${last.sets.map((s) => (s.weight ? `${fmtW(s.weight)} x ${fmtSetReps(ex, s)}` : fmtSetReps(ex, s)) + (s.failure ? ' F' : '')).join(', ')} (${fmtDate(last.session.date)})`
     : 'First time logging this one';
@@ -4871,7 +4918,7 @@ function cardHtml(slot) {
         ${slot.variants ? `<button class="chip" data-act="swap" data-slot="${slot.id}">Swap</button>` : ''}
       </div>
       <div class="lines small"><div class="muted">${esc(lastLine)}</div><div>${targetLine}</div></div>
-      ${slot.notes ? `<div class="small muted" style="margin-top:4px">${esc(slot.notes)}</div>` : ''}
+      ${slotNote(slot) ? `<div class="small muted" style="margin-top:4px">${esc(slotNote(slot))}</div>` : ''}
       <div class="colhead"><span></span><span>${showW ? wLabel : ''}</span><span>${isTimed(ex) ? 'Seconds' : (ex.sides ? 'Left / Right' : 'Reps')}</span>${hasPartial ? '<span>Half</span>' : ''}<span class="failhead">Fail</span><span></span></div>
       ${setRows}
       ${banner}
@@ -6037,7 +6084,7 @@ __m['js/extras.js'] = (function () {
 // Extras you can turn on in Settings, the help guide, and the data and privacy page.
 const { getAll, getAllByIndex, getSetting, setSetting, dateStr, weekStart, parseDate, dayKey } = __m['js/db.js'];
 const { getDays } = __m['js/seed.js'];
-const { dailyWeights, avgWindow, targetFor } = __m['js/stats.js'];
+const { dailyWeights, avgWindow, targetFor, FULL_DAY_KCAL } = __m['js/stats.js'];
 const { esc, addDays, fmtLong } = __m['js/ui.js'];
 const { judgeDay } = __m['js/judge.js'];
 
@@ -6093,12 +6140,12 @@ async function weekReport(ws) {
     t.kcal += e.kcal || 0; t.protein += e.protein || 0;
     byDay.set(e.date, t);
   }
-  let proteinDays = 0; let onTarget = 0; let kcalSum = 0; let proSum = 0;
+  let proteinDays = 0; let onTarget = 0; let kcalSum = 0; let proSum = 0; let fullDays = 0;
   for (const [date, tot] of byDay) {
     const j = judgeDay(tot, await targetFor(date, targetRows));
     if (j.proteinPct >= 1) proteinDays += 1;
     if (j.tier === 'good') onTarget += 1;
-    kcalSum += tot.kcal; proSum += tot.protein;
+    if (tot.kcal >= FULL_DAY_KCAL) { fullDays += 1; kcalSum += tot.kcal; proSum += tot.protein; }
   }
   const foodDays = byDay.size;
   const tgt = await targetFor(lastDay, targetRows);
@@ -6132,7 +6179,7 @@ async function weekReport(ws) {
 
   return {
     ws, we, nDays, running: we > today, planned, done, minis, skips, setsDone,
-    foodDays, proteinDays, onTarget, avgKcal: foodDays ? kcalSum / foodDays : 0, avgPro: foodDays ? proSum / foodDays : 0, tgt,
+    foodDays, proteinDays, onTarget, fullDays, avgKcal: fullDays ? kcalSum / fullDays : 0, avgPro: fullDays ? proSum / fullDays : 0, tgt,
     weighDays, avgNow, change, cardioMin, score, grade, good, work,
   };
 }
@@ -6186,8 +6233,8 @@ async function renderReport(el, arg) {
       <h3>The numbers</h3>
       <div class="row"><div class="name">Workouts</div><div class="scheme">${r.done} of ${r.planned}${r.minis ? `, ${r.minis} mini` : ''}</div></div>
       <div class="row"><div class="name">Sets logged</div><div class="scheme">${r.setsDone}</div></div>
-      <div class="row"><div class="name">Average calories</div><div class="scheme">${r.foodDays ? `${n0(r.avgKcal)} of ${n0(r.tgt.kcal)}` : 'None logged'}</div></div>
-      <div class="row"><div class="name">Average protein</div><div class="scheme">${r.foodDays ? `${n0(r.avgPro)} of ${n0(r.tgt.protein)} g` : 'None logged'}</div></div>
+      <div class="row"><div class="name">Average calories</div><div class="scheme">${r.fullDays ? `${n0(r.avgKcal)} of ${n0(r.tgt.kcal)}` : 'None logged'}</div></div>
+      <div class="row"><div class="name">Average protein</div><div class="scheme">${r.fullDays ? `${n0(r.avgPro)} of ${n0(r.tgt.protein)} g` : 'None logged'}</div></div>
       <div class="row"><div class="name">Days on target</div><div class="scheme">${r.onTarget} of ${r.nDays}</div></div>
       <div class="row"><div class="name">Weight trend</div><div class="scheme">${esc(ch)}</div></div>
       ${r.avgNow ? `<div class="row"><div class="name">7 day average</div><div class="scheme">${r1(r.avgNow)} lb</div></div>` : ''}
@@ -6838,8 +6885,8 @@ return { render, showToday };
 __m['js/screens/progress.js'] = (function () {
 const { isTimed } = __m['js/progression.js'];
 // Progress tab: Lifts, Body, Food.
-const { getAll, put, dateStr, weekStart, parseDate } = __m['js/db.js'];
-const { liftData, dailyWeights, waistEntries, foodTotals, targetFor } = __m['js/stats.js'];
+const { getAll, put, getSetting, dateStr, weekStart, parseDate } = __m['js/db.js'];
+const { liftData, dailyWeights, waistEntries, foodTotals, targetFor, FULL_DAY_KCAL } = __m['js/stats.js'];
 const { chartSvg, COLORS, autoFmt } = __m['js/charts.js'];
 const { weightChart, waistChart, bodyFatChart } = __m['js/screens/weight.js'];
 const { bodyProfile } = __m['js/body.js'];
@@ -7009,6 +7056,7 @@ async function bodyHtml() {
   const waist = await waistEntries();
   const prof = await bodyProfile();
   const checkIns = (await getAll('checkIns')).sort((a, b) => b.date.localeCompare(a.date));
+  const planOn = !!(await getSetting('goalPlan', null));
   const photos = (await getAll('photos')).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
   if (photos.length) {
     if (!photos.some((p) => p.id === photoA)) photoA = photos[0].id;
@@ -7037,7 +7085,7 @@ async function bodyHtml() {
         </div>` : '<div class="muted small">Monthly progress photos show up here. Same spot, same lighting.</div>'}
     </div>
     <div class="card"><h3>Check ins</h3>
-      ${checkIns.map((c) => `<div class="row"><div><div class="name">${fmtDate(c.date)}${c.applied ? ', applied' : ''}</div><div class="meta">${esc(c.summary)}</div></div></div>`).join('') || '<div class="muted small">A check in appears every 14 days once you have weigh ins.</div>'}
+      ${checkIns.map((c) => `<div class="row"><div><div class="name">${fmtDate(c.date)}${c.applied ? ', applied' : ''}</div><div class="meta">${esc(c.summary)}</div></div></div>`).join('') || `<div class="muted small">${planOn ? 'Check ins are off while your goal plan runs. The Goal tab does that job every week.' : 'A check in appears every 14 days once you have weigh ins.'}</div>`}
     </div>`;
 }
 
@@ -7064,7 +7112,9 @@ async function foodHtml() {
   }
   const ticks = days.filter((_, i) => i % 7 === 0).map((d) => ({ x: dayNum(d), label: fmtDate(d) }));
   // Today is still going, so counting it would drag the average down.
-  const last7 = days.slice(-8, -1).filter((d) => totals.has(d));
+  // Days with only a snack logged would drag it down too.
+  const last7 = days.slice(-8, -1).filter((d) => totals.has(d) && totals.get(d).kcal >= FULL_DAY_KCAL);
+  const perDays = last7.length ? `average of ${last7.length} full day${last7.length === 1 ? '' : 's'}` : 'no full days logged';
   const avgK = mean(last7.map((d) => totals.get(d).kcal));
   const avgP = mean(last7.map((d) => totals.get(d).protein));
   const ws = weekStart();
@@ -7075,10 +7125,11 @@ async function foodHtml() {
   }
   return `
     <div class="card stats">
-      <div><b>${avgK ? Math.round(avgK) : 0}</b><span>kcal, last 7 full days</span></div>
-      <div><b>${avgP ? Math.round(avgP) : 0}</b><span>g protein, last 7 full days</span></div>
+      <div><b>${last7.length ? Math.round(avgK) : 'None'}</b><span>kcal, ${perDays}</span></div>
+      <div><b>${last7.length ? Math.round(avgP) : 'None'}</b><span>g protein, ${perDays}</span></div>
       <div><b>${hit}</b><span>days protein hit this week</span></div>
     </div>
+    <div class="small muted" style="margin:0 4px 12px">Averages cover the last 7 days before today. Days under ${FULL_DAY_KCAL} kcal are left out, since they look half logged.</div>
     <div class="card"><h3>Calories per day</h3>
       ${chartSvg({ height: 170, xTicks: ticks, series: [{ type: 'bars', color: COLORS.blue, points: kcalBars }, { type: 'steps', color: COLORS.ok, name: 'Target', points: kcalGoal }], fmt: (v) => v.toFixed(0), empty: 'Log food to see calories.' })}
     </div>
@@ -7825,8 +7876,8 @@ __m['js/app.js'] = (function () {
 // Router, tab bar and boot.
 const { openDB, getSetting, setSetting, dateStr } = __m['js/db.js'];
 const { esc, applyFont, applyTheme, applyTextSize } = __m['js/ui.js'];
-const { seedIfEmpty, migratePlan, migrateTimed, mergeSameMachine, fixSetNumbers, sidesDefault } = __m['js/seed.js'];
-const { ensureWeekTargets } = __m['js/targets.js'];
+const { seedIfEmpty, migratePlan, migrateTimed, mergeSameMachine, fixSetNumbers, fixSteps, sidesDefault } = __m['js/seed.js'];
+const { ensureWeekTargets, refreshAfterPlanEdit } = __m['js/targets.js'];
 const today = __m['js/screens/today.js'];
 const workout = __m['js/screens/workout.js'];
 const food = __m['js/screens/food.js'];
@@ -7944,7 +7995,9 @@ async function boot() {
     await mergeSameMachine();
     await fixSetNumbers();
     await sidesDefault();
+    const newSteps = await fixSteps();
     await ensureWeekTargets();
+    if (newSteps.length) await refreshAfterPlanEdit(newSteps);
     await GP.ensureGoalPlan();
     // Ask the browser not to evict our data.
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
