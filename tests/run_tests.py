@@ -515,7 +515,7 @@ async def t_opened_early(app):
 async def t_set_numbers(app):
     # Finish with set 1 skipped, then reopen: numbers must be 1, 2, 3 and never 2, 2, 3.
     pg = await app.open(when=WEDNESDAY, hash='#/privacy')
-    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}, {'key': 'setNumbersV1', 'value': False}]))
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}, {'key': 'setNumbersV2', 'value': False}]))
     await pg.evaluate(db_put('sessions', [_session(995, '2026-12-02', 'wed', '2026-11-30'), _session(996, '2026-11-25', 'wed', '2026-11-23')]))
     one = [{**_sets(995, 'wed_cableCurl', 'cableCurl', 44, [8], 9950)[0], 'setNumber': 2}]
     dup = [{**r, 'setNumber': n} for r, n in zip(_sets(996, 'wed_cableCurl', 'cableCurl', 44, [8, 9, 4], 9960), [2, 2, 3])]
@@ -646,7 +646,7 @@ async def t_sides_button(app):
     await card.locator('[data-f="weight"]').first.fill('44'); await card.locator('[data-f="reps"]').first.fill('10')
     await card.locator('[data-act="check"]').first.click(); await pg.wait_for_timeout(300)
     await card.locator('[data-f="reps"]').nth(1).fill('9'); await pg.wait_for_timeout(200)
-    await btn.click(); await pg.wait_for_timeout(300)
+    await btn.click(); await pg.wait_for_timeout(450)
     check(await btn.get_attribute('aria-pressed') == 'true', 'the button lights up when it is on')
     L, R = card.locator('[data-f="repsL"]'), card.locator('[data-f="repsR"]')
     check([await L.nth(0).input_value(), await R.nth(0).input_value()] == ['10', '10'], 'a logged set keeps its reps')
@@ -654,11 +654,11 @@ async def t_sides_button(app):
     await R.nth(1).fill('7'); await card.locator('[data-act="check"]').nth(1).click(); await pg.wait_for_timeout(300)
     r = saved(await pg.evaluate(DB_DUMP))[1]
     check((r['repsL'], r['repsR'], r['reps']) == (9, 7, 7), 'left 9 right 7 saves with the weaker side counting')
-    await btn.click(); await pg.wait_for_timeout(300)
+    await btn.click(); await pg.wait_for_timeout(450)
     check(await card.locator('[data-f="reps"]').nth(1).input_value() == '7', 'turned off it shows one box with the weaker side')
     r = saved(await pg.evaluate(DB_DUMP))[1]
     check((r['repsL'], r['repsR']) == (9, 7), 'turning it off does not erase the logged sides')
-    await btn.click(); await pg.wait_for_timeout(300)
+    await btn.click(); await pg.wait_for_timeout(450)
     await pg.reload(); await pg.wait_for_timeout(900)
     check(await btn.get_attribute('aria-pressed') == 'true' and await L.nth(1).input_value() == '9', 'it stays on after the app is reopened')
     # A timed hold can be split too, and still counts as seconds.
@@ -773,7 +773,7 @@ async def t_workout_time(app):
         await row(i).locator('[data-f="reps"], [data-f="repsL"]').first.fill(str(reps))
         await pg.wait_for_timeout(100)
     async def tap(i):
-        await row(i).locator('[data-act="check"]').click(); await pg.wait_for_timeout(200)
+        await row(i).locator('[data-act="check"]').click(); await pg.wait_for_timeout(400)
     async def later(m):
         await pg.clock.fast_forward(m * 60000)
     check(not await bar.is_visible(), 'no workout time before the first set')
@@ -809,7 +809,74 @@ async def t_workout_time(app):
     check(over <= 0, 'nothing runs off the side')
     await app.close('workout time')
 
-TESTS = [t_workout_time, t_move_up_mid_workout, t_real_data, t_skipped_set_no_stall, t_fits_the_phone, t_other_day_reps, t_finish_sync, t_opened_early, t_set_numbers, t_plan_edit, t_goal_numbers, t_rep_goal_no_seconds,
+async def t_quick_taps(app):
+    pg = await app.open(when=WEDNESDAY, hash='#/privacy')
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}, {'key': 'setNumbersV2', 'value': False}]))
+    await pg.evaluate(db_put('sessions', [_session(9700, '2026-11-25', 'wed', '2026-11-23')]))
+    await pg.evaluate(db_put('sets', _sets(9700, 'wed_cableCurl', 'cableCurl', 44, [12, 10, 9], 9700)))
+    # Two targets for one exercise, saved by an older version. The hand edited one stays.
+    await pg.evaluate(db_put('weeklyTargets', [_target(9701, 'wed_cableCurl', 'cableCurl', 50, [11, 11, 11], True), _target(9702, 'wed_cableCurl', 'cableCurl', 44, [12, 11, 10])]))
+    await pg.reload(); await pg.wait_for_timeout(900)
+    mine = lambda db: [t for t in db['weeklyTargets'] if t['weekStart'] == '2026-11-30' and t['slotId'] == 'wed_cableCurl']
+    rows = lambda db, slot='wed_cableCurl': sorted((r for r in db['sets'] if r['slotId'] == slot and r['sessionId'] != 9700), key=lambda r: r['setNumber'])
+    t = mine(await pg.evaluate(DB_DUMP))
+    check([x['targetWeight'] for x in t] == [50], 'a doubled target is cleaned up and the hand edited one stays')
+    await app.go('#/workout/wed')
+    twice = "sel => { const b = document.querySelector('.ex[data-slot=\"wed_cableCurl\"] ' + sel); b.click(); b.click(); }"
+    await pg.evaluate(twice, '[data-act="refreshtgt"]'); await pg.wait_for_timeout(500)
+    check(len(mine(await pg.evaluate(DB_DUMP))) == 1, 'a double tap on Refresh target leaves one target')
+    await pg.evaluate(twice, '[data-act="addset"]'); await pg.wait_for_timeout(400)
+    nums = [r['setNumber'] for r in rows(await pg.evaluate(DB_DUMP))]
+    check(nums == [1, 2, 3, 4, 5], f'fast taps on add set keep the numbers right {nums}')
+    card = pg.locator('.ex[data-slot="wed_cableCurl"]')
+    await card.locator('[data-f="reps"]').first.fill('10')
+    await pg.evaluate(twice, '[data-act="check"]'); await pg.wait_for_timeout(400)
+    r = rows(await pg.evaluate(DB_DUMP))[0]
+    check(r['completed'] and r['reps'] == 10, 'a double tap on the check logs the set once')
+    check(not await pg.locator('[data-act="skipday"]').is_visible(), 'Skip this day hides once a set is logged')
+    # Clearing a logged set unchecks it. While typing, the last good number stays saved.
+    box = card.locator('[data-f="reps"]').first
+    await box.fill(''); await pg.wait_for_timeout(150)
+    check(rows(await pg.evaluate(DB_DUMP))[0]['reps'] == 10, 'the old reps stay saved while you retype')
+    await box.blur(); await pg.wait_for_timeout(300)
+    r = rows(await pg.evaluate(DB_DUMP))[0]
+    check(not r['completed'] and r['reps'] is None, 'a logged set left empty is unchecked')
+    check(await pg.locator('[data-act="skipday"]').is_visible(), 'and Skip this day is back when nothing is logged')
+    # Double tap on Remove exercise.
+    pg.on('dialog', lambda d: asyncio.ensure_future(d.accept()))
+    await pg.evaluate(twice, '[data-act="rmex"]'); await pg.wait_for_timeout(400)
+    check(await card.count() == 0, 'a double tap on Remove exercise removes it once')
+    await app.close('quick taps')
+
+async def t_reopen_twice_and_heavier(app):
+    pg = await app.open(when=WEDNESDAY, hash='#/privacy')
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}]))
+    await pg.evaluate(db_put('weeklyTargets', [_target(9710, 'wed_cableCurl', 'cableCurl', 38.5, [12, 12, 12])]))
+    await pg.evaluate(db_put('sessions', [_session(9710, '2026-12-02', 'wed', '2026-11-30')]))
+    await pg.evaluate(db_put('sets', _sets(9710, 'wed_cableCurl', 'cableCurl', 44, [10, 8], 9710)))
+    await app.go('#/workout/wed')
+    line = await pg.locator('.row:has-text("Cable curl") .scheme').last.inner_text()
+    check('18, heavier' in line, f'fewer reps at a heavier weight is not shown as a miss ({line})')
+    await pg.evaluate("const b=document.querySelector('[data-act=\"reopen\"]');b.click();b.click()"); await pg.wait_for_timeout(700)
+    keys = [(r['slotId'], r['setNumber']) for r in (await pg.evaluate(DB_DUMP))['sets'] if r['sessionId'] == 9710]
+    check(len(keys) == len(set(keys)) and len(keys) > 10, 'a double tap on Reopen adds each missing set once')
+    await app.close('reopen twice')
+
+async def t_target_same_other_days(app):
+    # Wednesday chest is done. A target typed for Friday must not rewrite Wednesday's goal.
+    pg = await app.open(when=FRIDAY, hash='#/privacy')
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}]))
+    await pg.evaluate(db_put('weeklyTargets', [_target(9720, 'wed_chestPressA', 'chestPressA', 100, [8, 8, 8]), _target(9721, 'fri_machineChestPress', 'chestPressA', 100, [9, 9, 9])]))
+    await pg.evaluate(db_put('sessions', [_session(9720, '2026-12-02', 'wed', '2026-11-30')]))
+    await pg.evaluate(db_put('sets', _sets(9720, 'wed_chestPressA', 'chestPressA', 100, [8, 8, 8], 9720)))
+    await app.go('#/workout')
+    await pg.evaluate("document.querySelector('[data-act=\"target\"][data-slot=\"fri_machineChestPress\"]').click()"); await pg.wait_for_timeout(200)
+    await pg.fill('#ow', '120'); await pg.click('.sheet [data-act="save"]'); await pg.wait_for_timeout(400)
+    t = await _targets(pg)
+    check((t['fri_machineChestPress']['targetWeight'], t['wed_chestPressA']['targetWeight']) == (120, 100), 'a target for your other days leaves finished days alone')
+    await app.close('same other days')
+
+TESTS = [t_quick_taps, t_reopen_twice_and_heavier, t_target_same_other_days, t_workout_time, t_move_up_mid_workout, t_real_data, t_skipped_set_no_stall, t_fits_the_phone, t_other_day_reps, t_finish_sync, t_opened_early, t_set_numbers, t_plan_edit, t_goal_numbers, t_rep_goal_no_seconds,
          t_food_polish, t_slow_network, t_sides_old_sets, t_sides_button, t_sides, t_same_machine, t_check_updates, t_targets, t_scorecard_unfinished, t_seat, t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
          t_report_midweek, t_broken_card_isolated, t_backup_roundtrip]
 

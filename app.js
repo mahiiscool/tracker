@@ -392,10 +392,10 @@ async function sidesDefault() {
   await setSetting('sidesV1', true);
 }
 
-// Reopening a finished workout with a skipped set used to give two sets the same number (2, 2, 3).
+// Reopening a finished workout with a skipped set, or a double tap, used to give two sets the same number (2, 2, 3).
 // Puts those back in order (1, 2, 3). Runs once.
 async function fixSetNumbers() {
-  if (await getSetting('setNumbersV1', false)) return;
+  if (await getSetting('setNumbersV2', false)) return;
   const groups = new Map();
   for (const r of await getAll('sets')) {
     const k = `${r.sessionId}|${r.slotId}`;
@@ -409,7 +409,7 @@ async function fixSetNumbers() {
     rows.forEach((r, i) => { if (r.setNumber !== i + 1) out.push({ ...r, setNumber: i + 1 }); });
   }
   if (out.length) await putMany('sets', out);
-  await setSetting('setNumbersV1', true);
+  await setSetting('setNumbersV2', true);
 }
 
 // Weights you really used show how small the jumps on a machine are. When they are closer together than
@@ -658,7 +658,7 @@ function nextTarget({ slot, ex, lastSets, prevSets = [], rule = 'first' }) {
 
   // Timed holds: every set goes up by the step (seconds). There is no cap, the range is just a start.
   if (isTimed(ex)) {
-    const step = ex.increment || 5;
+    const step = Math.max(1, Math.round(ex.increment || 5)); // whole seconds, even with a 5.5 or 2.5 step
     return result(weightOut, base.map((r) => r + step), null, '');
   }
 
@@ -805,6 +805,16 @@ function openSheet(html) {
     history.back();
   };
   backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+  // A double tap on a main button (Save, Add, Log) must not save twice. Runs before the button's own code.
+  let tapped = null;
+  let tappedAt = 0;
+  backdrop.addEventListener('click', (e) => {
+    const b = e.target.closest('.btn');
+    if (!b) return;
+    if (b === tapped && e.timeStamp - tappedAt < 500) { e.stopPropagation(); e.preventDefault(); return; }
+    tapped = b;
+    tappedAt = e.timeStamp;
+  }, true);
   return { root: backdrop.querySelector('.sheet'), close };
 }
 
@@ -1195,8 +1205,32 @@ async function isBaselineWeek(ws) {
 
 async function getRule() { return getSetting('moveUpRule', 'first'); }
 
+// Building targets reads what exists, then adds what is missing. Two of those at the same time (a double tap)
+// would add everything twice, so they wait for each other.
+let targetQueue = Promise.resolve();
+function oneAtATime(job) {
+  const run = targetQueue.then(job);
+  targetQueue = run.catch(() => {});
+  return run;
+}
+function ensureWeekTargets(ws = weekStart()) { return oneAtATime(() => buildWeekTargets(ws)); }
+
+// An exercise should have one target a week. Older versions could save two after a double tap:
+// the one you edited by hand stays, otherwise the newest.
+async function dropDoubleTargets() {
+  const best = new Map();
+  for (const r of await getAll('weeklyTargets')) {
+    const k = `${r.weekStart}|${r.slotId}`;
+    const cur = best.get(k);
+    if (!cur) { best.set(k, r); continue; }
+    const keepNew = !!r.overridden === !!cur.overridden ? r.id > cur.id : r.overridden;
+    await remove('weeklyTargets', keepNew ? cur.id : r.id);
+    if (keepNew) best.set(k, r);
+  }
+}
+
 // Build this week's snapshot from last week's logged sets. Runs once per week, never rewrites old weeks.
-async function ensureWeekTargets(ws = weekStart()) {
+async function buildWeekTargets(ws) {
   if (await isBaselineWeek(ws)) return;
   const existing = await weekTargets(ws);
   const { exercises, slots } = await loadPlan();
@@ -1312,7 +1346,9 @@ async function saveTarget(ws, slot, { targetWeight, targetReps }, applyToOthers 
   };
   await put('weeklyTargets', row);
   if (applyToOthers) {
+    const done = await slotsLoggedInWeek(ws);
     for (const sib of await siblingSlots(slot)) {
+      if (done.has(sib.id)) continue; // already lifted this week, its goal is history
       const old2 = rows.find((r) => r.slotId === sib.id);
       const reps2 = reps ? Array.from({ length: sib.sets }, (_, i) => reps[i] ?? reps[reps.length - 1]) : null;
       await put('weeklyTargets', {
@@ -1337,17 +1373,18 @@ function targetText(row, slot, ex) {
 
 // Rebuild this week's targets for some slots from the earlier weeks' sessions, using the current logic.
 // Hand edits on those slots are replaced. Sets logged this week never count, only earlier weeks do.
-async function refreshTargets(ws, slotIds) {
+function refreshTargets(ws, slotIds) { return oneAtATime(() => rebuildTargets(ws, slotIds)); }
+async function rebuildTargets(ws, slotIds) {
   if (await isBaselineWeek(ws)) return false;
   const ids = new Set(slotIds);
   for (const r of await getAllByIndex('weeklyTargets', 'weekStart', ws)) {
     if (ids.has(r.slotId)) await remove('weeklyTargets', r.id);
   }
-  await ensureWeekTargets(ws);
+  await buildWeekTargets(ws);
   return true;
 }
 
-return { loadPlan, loadHistory, weekTargets, isBaselineWeek, getRule, ensureWeekTargets, refreshTargets, siblingSlots, syncWeightToSiblings, matchedTarget, refreshAfterPlanEdit, saveTarget, targetText };
+return { loadPlan, loadHistory, weekTargets, isBaselineWeek, getRule, ensureWeekTargets, dropDoubleTargets, refreshTargets, siblingSlots, syncWeightToSiblings, matchedTarget, refreshAfterPlanEdit, saveTarget, targetText };
 })();
 
 /* ===== js/stats.js ===== */
@@ -4017,8 +4054,8 @@ const { DAY_NAMES } = __m['js/seed.js'];
 const { esc, fmtW, openSheet } = __m['js/ui.js'];
 
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'exercise';
-const num = (v) => { const x = parseFloat(String(v).replace(',', '.')); return Number.isNaN(x) ? null : x; };
-const int = (v) => { const x = parseInt(v, 10); return Number.isNaN(x) ? null : x; };
+const num = (v) => { const x = parseFloat(String(v).replace(",", ".")); return x >= 0 ? x : null; };
+const int = (v) => { const x = parseInt(v, 10); return x >= 0 ? x : null; };
 
 async function createExercise({ name, kind = 'weighted', increment = 5, weightLadder = null, timed = false }) {
   const id = `${slug(name)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -4472,11 +4509,11 @@ async function applyCombo(extra, dayList, otherSessions) {
 
 const num = (v) => {
   const x = parseFloat(String(v ?? '').replace(',', '.'));
-  return Number.isNaN(x) ? null : x;
+  return Number.isFinite(x) && x >= 0 ? x : null;
 };
 const int = (v) => {
   const x = parseInt(String(v ?? ''), 10);
-  return Number.isNaN(x) ? null : x;
+  return Number.isFinite(x) && x >= 0 ? x : null;
 };
 
 async function sessionsThisWeek(ws) {
@@ -4682,7 +4719,15 @@ function openOverride(slot, ex, row, ws, done, hasSiblings = false) {
 /* Session screen                                                      */
 /* ------------------------------------------------------------------ */
 
-async function renderSession(el, day, dayList) {
+// Opening a workout adds its missing sets. Two at once (a double tap on Reopen) would add them twice.
+let opening = Promise.resolve();
+function renderSession(el, day, dayList) {
+  const run = opening.then(() => openSession(el, day, dayList));
+  opening = run.catch(() => {});
+  return run;
+}
+
+async function openSession(el, day, dayList) {
   const ws = weekStart();
   const today = dateStr();
   await ensureWeekTargets(ws);
@@ -4834,7 +4879,7 @@ function draw() {
     ${S.session.mini ? '' : '<button class="btn secondary" data-act="addex">Add exercise</button>'}
     ${S.baseline ? '' : '<button class="link" data-act="refreshall" style="display:block;margin:14px auto 0">Refresh all targets</button>'}
     ${S.session.mini ? '' : `<button class="link" data-act="combine" style="display:block;margin:14px auto 0">${S.session.comboDays ? 'Change combined days' : 'Combine with another day'}</button>`}
-    ${!S.session.mini && !S.session.comboDays && !S.sets.some((r) => r.completed) ? '<button class="link" data-act="skipday" style="display:block;margin:14px auto">Skip this day</button>' : ''}
+    ${!S.session.mini && !S.session.comboDays ? '<button class="link" data-act="skipday" style="display:block;margin:14px auto">Skip this day</button>' : ''}
     <div id="sessionbar">
       <div id="restbar" hidden>
         <span id="resttxt"></span>
@@ -5042,6 +5087,9 @@ function updateTotal() {
   const total = S.sets.filter((r) => r.completed && !isTimed(S.exercises.get(r.exerciseId))).reduce((a, r) => a + (r.reps || 0), 0);
   const t = document.getElementById('reptotal');
   if (t) t.textContent = total;
+  // A day with a logged set is not a day to skip.
+  const skip = S.el.querySelector('[data-act="skipday"]');
+  if (skip) skip.style.display = S.sets.some((r) => r.completed) ? 'none' : 'block';
   const w = document.getElementById('worktime');
   const wt = workoutTime(S.sets);
   if (w) {
@@ -5073,7 +5121,7 @@ async function saveField(e, refresh) {
     const ex = (await get('exercises', id)) || S.exercises.get(id);
     ex.seat = seatEl.value.trim();
     await put('exercises', ex);
-    S.exercises.set(id, ex);
+    if (S) S.exercises.set(id, ex);
     return;
   }
   const input = e.target.closest('.setrow input');
@@ -5094,12 +5142,26 @@ async function saveField(e, refresh) {
     row.weight = w;
   } else row[f] = int(input.value);
   if (f === 'reps') { row.repsL = null; row.repsR = null; }
-  // Changing one side of a logged set keeps its reps at the weaker side.
-  if ((f === 'repsL' || f === 'repsR') && row.completed && row.repsL != null && row.repsR != null) row.reps = Math.min(row.repsL, row.repsR);
+  if (row.completed && f !== 'partials') {
+    // Changing one side of a logged set keeps its reps at the weaker side. An emptied side takes the other one.
+    if (refresh && (row.repsL == null) !== (row.repsR == null)) { row.repsL = row.repsL ?? row.repsR; row.repsR = row.repsR ?? row.repsL; }
+    if (row.repsL != null && row.repsR != null) row.reps = Math.min(row.repsL, row.repsR);
+    const noWeight = row.weight == null && S.exercises.get(row.exerciseId).kind !== 'bodyweight';
+    if (noWeight || !(row.reps > 0)) {
+      if (!refresh) return; // still typing, the last good numbers stay saved
+      if (noWeight || !row.failure) { row.completed = false; row.offAt = Date.now(); }
+      if (!(row.reps > 0)) { row.reps = null; row.repsL = null; row.repsR = null; }
+      await put('sets', row);
+      if (!S) return;
+      refreshCard(row.slotId);
+      updateTotal();
+      return;
+    }
+  }
   // When you typed the reps is when you did the set, even if the check is tapped later or never.
   if (!row.completed && typedReps(row) !== had) row.typedAt = typedReps(row) > 0 ? Date.now() : null;
   await put('sets', row);
-  if (refresh && row.completed) {
+  if (S && refresh && row.completed) {
     refreshCard(row.slotId);
     updateTotal();
   }
@@ -5179,10 +5241,40 @@ async function toggleCheck(rowEl) {
   startRest();
 }
 
+// These read the sets, change them and save. They run one after the other, so quick taps never mix.
+const QUEUED = new Set(['check', 'moveup', 'swap', 'sides', 'addset', 'rmset', 'refreshtgt', 'refreshall', 'rmex']);
+let acting = null;
+let lastTap = { key: '', at: 0 };
+
 async function onClick(e) {
   const btn = e.target.closest('[data-act]');
-  if (!btn) return;
+  if (!btn || !S) return;
   const act = btn.dataset.act;
+  if (act === 'check' || act === 'sides') {
+    // A double tap would turn it on and straight off again.
+    const key = `${act}:${act === 'check' ? btn.closest('.setrow').dataset.set : btn.dataset.ex}`;
+    const again = lastTap.key === key && e.timeStamp - lastTap.at < 300;
+    lastTap = { key, at: e.timeStamp };
+    if (again) return;
+  }
+  const mine = S;
+  const run = async () => {
+    if (S !== mine) return; // finished or left in the meantime
+    // The exercise or set may be gone by the time a second tap gets its turn.
+    if (btn.dataset.slot && !S.slots.some((x) => x.id === btn.dataset.slot)) return;
+    const setEl = btn.closest('.setrow');
+    if (setEl && !S.sets.some((r) => r.id === Number(setEl.dataset.set))) return;
+    try { await doAction(btn, act); } catch (err) { if (S === mine) throw err; }
+  };
+  if (!QUEUED.has(act)) return run();
+  const job = acting ? acting.then(run) : run();
+  const tail = job.catch(() => {});
+  acting = tail;
+  tail.then(() => { if (acting === tail) acting = null; });
+  return job;
+}
+
+async function doAction(btn, act) {
 
   if (act === 'check') return toggleCheck(btn.closest('.setrow'));
 
@@ -5193,7 +5285,11 @@ async function onClick(e) {
     row.failureUser = row.failure;
     btn.classList.toggle('on', row.failure);
     btn.setAttribute('aria-pressed', row.failure ? 'true' : 'false');
+    // Only a set to failure can be logged without reps.
+    const empty = row.completed && !(row.reps > 0) && !row.failure;
+    if (empty) { row.completed = false; row.offAt = Date.now(); }
     await put('sets', row);
+    if (empty && S) { refreshCard(row.slotId); updateTotal(); }
     return;
   }
 
@@ -5363,7 +5459,7 @@ async function toggleSides(id) {
   for (const r of S.sets.filter((x) => x.exerciseId === id && !x.completed)) {
     const n = typedReps(r);
     if (!(n > 0)) continue;
-    if (ex.sides) { r.repsL = r.repsL ?? n; r.repsR = r.repsR ?? n; r.reps = null; } else r.reps = n;
+    if (ex.sides) { r.repsL = r.repsL || n; r.repsR = r.repsR || n; r.reps = null; } else r.reps = n;
     await put('sets', r);
   }
   if (!S) return;
@@ -5399,7 +5495,10 @@ let finishing = false;
 async function finish() {
   if (!S || finishing) return;
   finishing = true;
-  try { await finishNow(); } finally { finishing = false; }
+  try {
+    if (acting) await acting;
+    if (S) await finishNow();
+  } finally { finishing = false; }
 }
 
 async function finishNow() {
@@ -5409,7 +5508,7 @@ async function finishNow() {
   if (typed.length && confirm(`You typed reps for ${typed.length} ${typed.length === 1 ? 'set' : 'sets'} but did not tap the check. Log ${typed.length === 1 ? 'it' : 'them'} too?`)) {
     for (const r of typed) {
       r.reps = typedReps(r);
-      if (r.repsL != null || r.repsR != null) { r.repsL = r.repsL ?? r.reps; r.repsR = r.repsR ?? r.reps; }
+      if (r.repsL != null || r.repsR != null) { r.repsL = r.repsL || r.reps; r.repsR = r.repsR || r.reps; }
       r.completed = true;
       if (r.typedAt) r.at = r.typedAt;
       await put('sets', r);
@@ -5517,12 +5616,15 @@ async function renderSummary(el, session) {
     if (!isTimed(ex)) totalReps += reps;
     if (ex.kind === 'weighted') volume += mine.reduce((a, s) => a + (s.weight || 0) * s.reps, 0);
     const goal = targets.get(slot.id) ? targets.get(slot.id).totalRepGoal : null;
-    const cls = goal ? (reps >= goal ? 'ok' : 'low') : '';
+    // The rep goal was for the target weight. After moving up, fewer reps is not a miss.
+    const tw = targets.get(slot.id) ? targets.get(slot.id).targetWeight : null;
+    const wentUp = goal && tw != null && reps < goal && mine.some((s) => (ex.kind === 'assisted' ? (s.weight ?? 0) < tw : (s.weight ?? 0) > tw));
+    const cls = goal && !wentUp ? (reps >= goal ? 'ok' : 'low') : '';
     lines.push(`
       <div class="row">
         <div><div class="name">${esc(slot.label)}</div>
           <div class="meta">${shown.map((s) => (s.reps == null ? (s.weight ? `${fmtW(s.weight)} x ?` : '?') : (s.weight ? `${fmtW(s.weight)} x ${fmtSetReps(ex, s)}` : fmtSetReps(ex, s))) + (s.failure ? ' F' : '')).join(', ')}</div></div>
-        <div class="scheme ${cls}">${goal ? `${reps} / ${goal}` : reps}${isTimed(ex) ? ' sec' : ''}</div>
+        <div class="scheme ${cls}">${wentUp ? `${reps}${isTimed(ex) ? ' sec' : ''}, heavier` : `${goal ? `${reps} / ${goal}` : reps}${isTimed(ex) ? ' sec' : ''}`}</div>
       </div>`);
 
     const prior = before(slot.exerciseId).flatMap((h) => h.sets);
@@ -5687,7 +5789,7 @@ const { judgeFood } = __m['js/judge.js'];
 
 const OZ = 28.3495;
 const LB = 453.592;
-const num = (v) => { const x = parseFloat(String(v).replace(',', '.')); return Number.isNaN(x) ? null : x; };
+const num = (v) => { const x = parseFloat(String(v).replace(",", ".")); return x >= 0 ? x : null; };
 const n0 = (v) => Math.round(v || 0);
 const r1 = (v) => Math.round((v || 0) * 10) / 10;
 const fmtQ = (v) => String(Math.round((v || 0) * 100) / 100);
@@ -6049,6 +6151,7 @@ async function renderBuilder(el, judgeBox) {
 
   // Typing an amount updates that line and the total without redrawing, so the keyboard stays up.
   el.oninput = (e) => {
+    if (!bm) return; // just logged or closed
     if (e.target.id === 'mb-name') {
       bm.name = e.target.value; saveDraft();
       const h = el.querySelector('#mb-namehint'); if (h && bm.name.trim()) h.remove();
@@ -6118,7 +6221,7 @@ async function renderBuilder(el, judgeBox) {
   let busy = false;
   el.onclick = async (e) => {
     const b = e.target.closest('[data-act]');
-    if (!b) return;
+    if (!b || !bm) return;
     const act = b.dataset.act;
     if (busy) return;
     if (['log', 'saveonly', 'update'].includes(act)) {
@@ -6520,7 +6623,7 @@ let viewDate = null; // lets you log for another day when you forgot
 let viewBase = null; // the real "today" when viewDate was set, so a new day resets the view
 
 const n0 = (v) => Math.round(v || 0);
-const num = (v) => { const x = parseFloat(String(v).replace(',', '.')); return Number.isNaN(x) ? null : x; };
+const num = (v) => { const x = parseFloat(String(v).replace(",", ".")); return x >= 0 ? x : null; };
 
 // Small pill with the verdict, and the full explanation box.
 function judgeBadge(j) {
@@ -7330,7 +7433,7 @@ function weightLine(s, ex) {
   return s.startWeight == null ? 'Weight set on first session' : `Start ${s.startWeight} ${unit}`;
 }
 
-const num = (v) => { const x = parseFloat(String(v).replace(',', '.')); return Number.isNaN(x) ? null : x; };
+const num = (v) => { const x = parseFloat(String(v).replace(",", ".")); return x >= 0 ? x : null; };
 const n0 = (v) => Math.round(v || 0);
 
 async function render(el) {
@@ -8014,7 +8117,7 @@ __m['js/app.js'] = (function () {
 const { openDB, getSetting, setSetting, dateStr } = __m['js/db.js'];
 const { esc, applyFont, applyTheme, applyTextSize } = __m['js/ui.js'];
 const { seedIfEmpty, migratePlan, migrateTimed, mergeSameMachine, fixSetNumbers, fixSteps, splitCrunch, sidesDefault } = __m['js/seed.js'];
-const { ensureWeekTargets, refreshAfterPlanEdit } = __m['js/targets.js'];
+const { ensureWeekTargets, dropDoubleTargets, refreshAfterPlanEdit } = __m['js/targets.js'];
 const today = __m['js/screens/today.js'];
 const workout = __m['js/screens/workout.js'];
 const food = __m['js/screens/food.js'];
@@ -8133,6 +8236,7 @@ async function boot() {
     await fixSetNumbers();
     await sidesDefault();
     // Split first, or 30 and 60 on two machines would look like jumps on one.
+    await dropDoubleTargets();
     const newSteps = [...await splitCrunch(), ...await fixSteps()];
     await ensureWeekTargets();
     if (newSteps.length) await refreshAfterPlanEdit(newSteps);

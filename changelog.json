@@ -2,6 +2,21 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v54",
+      "date": "2026-12-22",
+      "title": "Quick taps and small slips",
+      "items": [
+        { "type": "fix", "text": "Tapping fast could add two sets with the same number, save two targets for one exercise, or save something twice. Each tap now waits its turn, and doubles from before are cleaned up." },
+        { "type": "fix", "text": "A double tap on the check or on L / R turned it on and straight off again. It now counts once." },
+        { "type": "fix", "text": "Clearing the reps or weight of a logged set left it checked with nothing in it, so it counted for nothing. It now unchecks, so you can see it needs a number." },
+        { "type": "fix", "text": "Tapping while a workout was finishing or opening could cause an error. Those taps are now ignored." },
+        { "type": "fix", "text": "Skip this day stayed on the screen after you logged a set, so one tap could mark a real workout as skipped. It now hides once a set is logged." },
+        { "type": "fix", "text": "The summary marked you short of your rep goal when you moved up in weight. It now says heavier." },
+        { "type": "fix", "text": "Using the same target for your other days no longer changes days you already lifted this week." },
+        { "type": "fix", "text": "Timed holds with a step like 5.5 asked for half seconds. They now use whole seconds." }
+      ]
+    },
+    {
       "version": "v53",
       "date": "2026-12-21",
       "title": "Your real workout time",
