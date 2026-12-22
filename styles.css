@@ -418,3 +418,6 @@ details.help > summary { font-size: calc(17px * var(--fs)); }
 .ex:has(.lr) .colhead, .ex:has(.lr) .setrow { grid-template-columns: 22px 1.2fr 1.5fr 38px 44px; gap: 5px; }
 .ex:has(.lr):has([data-f="partials"]) .colhead, .ex:has(.lr):has([data-f="partials"]) .setrow { grid-template-columns: 22px 1.2fr 1.5fr 50px 38px 44px; gap: 5px; }
 .setrow .lr input, .ex:has(.lr) .setrow input { padding-left: 2px; padding-right: 2px; }
+.ex .exbtns { display: flex; gap: 6px; flex: none; }
+.ex .exbtns .chip { white-space: nowrap; }
+.chip.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }

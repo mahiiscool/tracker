@@ -2,6 +2,15 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v51",
+      "date": "2026-12-21",
+      "title": "Left and right on every exercise",
+      "items": [
+        { "type": "new", "text": "Every exercise in your workout now has an L / R button at the top right. Tap it to log your left and right side separately, tap it again to go back to one box. It remembers your choice for that exercise on every day." },
+        { "type": "new", "text": "Left and right works for timed holds too, like a side plank. The weaker side is the one that counts toward your target." }
+      ]
+    },
+    {
       "version": "v50",
       "date": "2026-12-21",
       "title": "Fixes from your own data",

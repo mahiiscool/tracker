@@ -382,7 +382,7 @@ const SAME_MACHINE = [
   { keep: 'seatedCableRow', drop: 'cableMachineRow', flag: 'merge_cableRow_v1' },
 ];
 
-// Left and right reps start on for the dumbbell lifts. Runs once; each can be turned off in its edit sheet.
+// Left and right reps start on for the dumbbell lifts. Runs once; each can be changed with the L / R button on its card.
 const SIDES_ON = ['lateralRaise', 'hammerCurl', 'inclineDbCurl', 'preacherCurlDb'];
 async function sidesDefault() {
   if (await getSetting('sidesV1', false)) return;
@@ -4149,7 +4149,7 @@ function openEditSlot(slot, ex, onDone, siblings = []) {
     <label class="check-line"><input type="checkbox" id="e-timed" ${isTimed(ex) ? 'checked' : ''}> Timed hold, log seconds</label>
     <label class="check-line"><input type="checkbox" id="e-amrap" ${slot.amrap ? 'checked' : ''}> Take every set to failure (AMRAP)</label>
     <label class="check-line"><input type="checkbox" id="e-half" ${slot.partialsOnLastSet ? 'checked' : ''}> Half reps on the last set</label>
-    <label class="check-line"><input type="checkbox" id="e-sides" ${ex.sides ? 'checked' : ''}> Log left and right reps (one arm or one leg at a time)</label>
+    <label class="check-line"><input type="checkbox" id="e-sides" ${ex.sides ? 'checked' : ''}> Log left and right separately (one arm or one leg at a time)</label>
     <label class="field">Starting weight, used when there is no history
       <input id="e-start" inputmode="decimal" value="${fmtW(slot.startWeight)}"></label>
     ${siblings.length ? `<label class="check-line"><input type="checkbox" id="e-all" ${alike ? 'checked' : ''}> Use the same sets, reps and starting weight on the other ${siblings.length === 1 ? 'day' : 'days'} this exercise appears</label>` : ''}
@@ -4287,7 +4287,7 @@ const { loadPlan, loadHistory, weekTargets, ensureWeekTargets, refreshTargets, i
 const { workingWeight, stepWeight, nextTarget, findBests, isTimed } = __m['js/progression.js'];
 const fmtRep = (ex, n) => (isTimed(ex) ? `${n}s` : `${n}`);
 // A set logged with left and right shows both, like 8/7. The saved reps are the weaker side.
-const fmtSetReps = (ex, s) => (s.repsL != null && s.repsR != null ? `${s.repsL}/${s.repsR}` : fmtRep(ex, s.reps));
+const fmtSetReps = (ex, s) => (s.repsL != null && s.repsR != null ? fmtRep(ex, `${s.repsL}/${s.repsR}`) : fmtRep(ex, s.reps));
 const { esc, fmtW, fmtDate, openSheet, CHECK, addDays } = __m['js/ui.js'];
 const { openAddExercise, removeSlot } = __m['js/plan.js'];
 const { openOrganize } = __m['js/organize.js'];
@@ -4898,7 +4898,7 @@ function cardHtml(slot) {
   }
 
   const hasPartial = slot.partialsOnLastSet;
-  const sides = !!ex.sides && !isTimed(ex);
+  const sides = !!ex.sides;
   const setRows = rows.map((r, i) => {
     const t = tgt && tgt.targetReps ? tgt.targetReps[i] : null;
     const isLast = i === rows.length - 1;
@@ -4941,11 +4941,14 @@ function cardHtml(slot) {
           <div>${badges}</div>
           ${seatOpen ? `<label class="seat">Seat <input data-seat="${ex.id}" maxlength="12" placeholder="setting" value="${esc(seat)}"></label>` : ''}
         </div>
-        ${slot.variants ? `<button class="chip" data-act="swap" data-slot="${slot.id}">Swap</button>` : ''}
+        <div class="exbtns">
+          ${slot.variants ? `<button class="chip" data-act="swap" data-slot="${slot.id}">Swap</button>` : ''}
+          <button class="chip ${sides ? 'on' : ''}" data-act="sides" data-ex="${ex.id}" aria-pressed="${sides}" aria-label="Log left and right separately">L / R</button>
+        </div>
       </div>
       <div class="lines small"><div class="muted">${esc(lastLine)}</div><div>${targetLine}</div></div>
       ${slotNote(slot) ? `<div class="small muted" style="margin-top:4px">${esc(slotNote(slot))}</div>` : ''}
-      <div class="colhead"><span></span><span>${showW ? wLabel : ''}</span><span>${isTimed(ex) ? 'Seconds' : (ex.sides ? 'Left / Right' : 'Reps')}</span>${hasPartial ? '<span>Half</span>' : ''}<span class="failhead">Fail</span><span></span></div>
+      <div class="colhead"><span></span><span>${showW ? wLabel : ''}</span><span>${sides ? `Left / Right${isTimed(ex) ? ' sec' : ''}` : (isTimed(ex) ? 'Seconds' : 'Reps')}</span>${hasPartial ? '<span>Half</span>' : ''}<span class="failhead">Fail</span><span></span></div>
       ${setRows}
       ${banner}
       <div class="exfoot">
@@ -5164,6 +5167,7 @@ async function onClick(e) {
     const slot = S.slots.find((s) => s.exerciseId === btn.dataset.ex);
     return refreshCard(slot.id);
   }
+  if (act === 'sides') return toggleSides(btn.dataset.ex);
   if (act === 'notes') {
     S.openNotes.add(btn.dataset.ex);
     const slot = S.slots.find((s) => s.exerciseId === btn.dataset.ex);
@@ -5288,6 +5292,24 @@ function stopRest(hide = false) {
     const bar = document.getElementById('restbar');
     if (bar) bar.hidden = true;
   }
+}
+
+// Turns the left and right boxes on or off for one exercise. It belongs to the exercise, so it stays that way
+// on every day. Logged sets keep what was saved. Reps typed but not checked yet move to the boxes now showing.
+async function toggleSides(id) {
+  const ex = (await get('exercises', id)) || S.exercises.get(id);
+  ex.sides = !ex.sides;
+  await put('exercises', ex);
+  if (!S) return; // left the screen while it saved
+  S.exercises.set(id, ex);
+  for (const r of S.sets.filter((x) => x.exerciseId === id && !x.completed)) {
+    const n = typedReps(r);
+    if (!(n > 0)) continue;
+    if (ex.sides) { r.repsL = r.repsL ?? n; r.repsR = r.repsR ?? n; r.reps = null; } else r.reps = n;
+    await put('sets', r);
+  }
+  if (!S) return;
+  for (const slot of S.slots.filter((x) => x.exerciseId === id)) refreshCard(slot.id);
 }
 
 // Reps typed in a set, whether it has one box or a left and a right box. The weaker side counts.
@@ -7029,7 +7051,7 @@ async function liftsHtml() {
       ${ePts.length ? `<div class="card"><h3>Best estimated one rep max per week</h3>
         ${chartSvg({ height: 150, xTicks: ticks, series: [{ type: 'line', color: COLORS.ok, points: ePts }], fmt: autoFmt })}</div>` : ''}
       <div class="card"><h3>Every session</h3>
-        ${sess.map((s) => `<div class="row"><div>${fmtDate(s.session.date)}</div><div class="scheme" style="text-align:right">${s.sets.map((x) => { const n = x.repsL != null && x.repsR != null ? `${x.repsL}/${x.repsR}` : isTimed(ex) ? `${x.reps}s` : x.reps; return x.weight ? `${fmtW(x.weight)} x ${n}` : n; }).join(', ')}</div></div>`).join('') || '<div class="muted small">No sessions yet.</div>'}
+        ${sess.map((s) => `<div class="row"><div>${fmtDate(s.session.date)}</div><div class="scheme" style="text-align:right">${s.sets.map((x) => { const n = x.repsL != null && x.repsR != null ? `${x.repsL}/${x.repsR}${isTimed(ex) ? 's' : ''}` : isTimed(ex) ? `${x.reps}s` : x.reps; return x.weight ? `${fmtW(x.weight)} x ${n}` : n; }).join(', ')}</div></div>`).join('') || '<div class="muted small">No sessions yet.</div>'}
       </div>`;
   }
 

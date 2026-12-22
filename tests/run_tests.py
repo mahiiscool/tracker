@@ -635,6 +635,39 @@ async def t_sides_old_sets(app):
     check((row['repsL'], row['repsR'], row['reps']) == (8, 6, 6), 'editing one side of it updates the reps')
     await app.close('older sides')
 
+async def t_sides_button(app):
+    # Every exercise has a button that turns left and right on or off, without losing anything typed or logged.
+    pg = await app.open(when=WEDNESDAY, hash='#/workout/wed')
+    n = await pg.locator('.card.ex').count()
+    check(n > 0 and await pg.locator('.card.ex [data-act="sides"]').count() == n, f'all {n} exercises have the left and right button')
+    card = pg.locator('.ex[data-slot="wed_cableCurl"]')
+    btn = card.locator('[data-act="sides"]')
+    saved = lambda db: sorted([x for x in db['sets'] if x['slotId'] == 'wed_cableCurl'], key=lambda x: x['setNumber'])
+    await card.locator('[data-f="weight"]').first.fill('44'); await card.locator('[data-f="reps"]').first.fill('10')
+    await card.locator('[data-act="check"]').first.click(); await pg.wait_for_timeout(300)
+    await card.locator('[data-f="reps"]').nth(1).fill('9'); await pg.wait_for_timeout(200)
+    await btn.click(); await pg.wait_for_timeout(300)
+    check(await btn.get_attribute('aria-pressed') == 'true', 'the button lights up when it is on')
+    L, R = card.locator('[data-f="repsL"]'), card.locator('[data-f="repsR"]')
+    check([await L.nth(0).input_value(), await R.nth(0).input_value()] == ['10', '10'], 'a logged set keeps its reps')
+    check([await L.nth(1).input_value(), await R.nth(1).input_value()] == ['9', '9'], 'reps typed but not checked are kept')
+    await R.nth(1).fill('7'); await card.locator('[data-act="check"]').nth(1).click(); await pg.wait_for_timeout(300)
+    r = saved(await pg.evaluate(DB_DUMP))[1]
+    check((r['repsL'], r['repsR'], r['reps']) == (9, 7, 7), 'left 9 right 7 saves with the weaker side counting')
+    await btn.click(); await pg.wait_for_timeout(300)
+    check(await card.locator('[data-f="reps"]').nth(1).input_value() == '7', 'turned off it shows one box with the weaker side')
+    r = saved(await pg.evaluate(DB_DUMP))[1]
+    check((r['repsL'], r['repsR']) == (9, 7), 'turning it off does not erase the logged sides')
+    await btn.click(); await pg.wait_for_timeout(300)
+    await pg.reload(); await pg.wait_for_timeout(900)
+    check(await btn.get_attribute('aria-pressed') == 'true' and await L.nth(1).input_value() == '9', 'it stays on after the app is reopened')
+    # A timed hold can be split too, and still counts as seconds.
+    ex = next(x for x in (await pg.evaluate(DB_DUMP))['exercises'] if x['id'] == 'cableCurl')
+    await pg.evaluate(db_put('exercises', [{**ex, 'timed': True}]))
+    await pg.reload(); await pg.wait_for_timeout(900)
+    check(await L.count() > 0 and 'LEFT / RIGHT SEC' in (await card.inner_text()).upper(), 'a timed hold logs left and right seconds')
+    await app.close('left and right button')
+
 async def t_fits_the_phone(app):
     pg = await app.open(WEDNESDAY)
     # With a week logged, every button under an exercise shows, Refresh target included.
@@ -646,6 +679,14 @@ async def t_fits_the_phone(app):
         over = await pg.evaluate("document.documentElement.scrollWidth - innerWidth")
         out = await pg.evaluate("[...document.querySelectorAll('.exfoot button')].filter(b => b.getBoundingClientRect().right > innerWidth).length")
         check(over <= 0 and out == 0, f'{day} workout fits the screen width ({over}px over, {out} buttons cut off)')
+        # Again with left and right on for every exercise, which is the widest a card gets.
+        for i in range(await pg.locator('[data-act="sides"]').count()):
+            b = pg.locator('[data-act="sides"]').nth(i)
+            if await b.get_attribute('aria-pressed') == 'false':
+                await b.click(); await pg.wait_for_timeout(120)
+        off = await pg.locator('[data-act="sides"][aria-pressed="false"]').count()
+        out = await pg.evaluate("[...document.querySelectorAll('.card.ex button, .card.ex input')].filter(b => b.getBoundingClientRect().right > innerWidth).length")
+        check(off == 0 and out == 0, f'{day} fits with left and right on for every exercise ({off} off, {out} cut off)')
     await app.close('fits the phone')
 
 async def t_real_data(app):
@@ -691,7 +732,7 @@ async def t_skipped_set_no_stall(app):
     await app.close('skipped set')
 
 TESTS = [t_real_data, t_skipped_set_no_stall, t_fits_the_phone, t_other_day_reps, t_finish_sync, t_opened_early, t_set_numbers, t_plan_edit, t_goal_numbers, t_rep_goal_no_seconds,
-         t_food_polish, t_slow_network, t_sides_old_sets, t_sides, t_same_machine, t_check_updates, t_targets, t_scorecard_unfinished, t_seat, t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
+         t_food_polish, t_slow_network, t_sides_old_sets, t_sides_button, t_sides, t_same_machine, t_check_updates, t_targets, t_scorecard_unfinished, t_seat, t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
          t_report_midweek, t_broken_card_isolated, t_backup_roundtrip]
 
 async def main():
