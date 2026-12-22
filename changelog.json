@@ -2,6 +2,16 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v52",
+      "date": "2026-12-21",
+      "title": "Moving up mid workout counts",
+      "items": [
+        { "type": "fix", "text": "When you moved up in the middle of an exercise, the next sets still showed the reps from the lighter weight. The first set at the new weight now aims for the bottom of the range, and the sets after it aim for what you just did." },
+        { "type": "fix", "text": "The first set after moving up is no longer marked yellow for being under the range." },
+        { "type": "fix", "text": "Your other day that week and next week now use the new weight with reps that fit it. Before, 15 x 18 then 20 x 8 left the other day at 15 lb." }
+      ]
+    },
+    {
       "version": "v51",
       "date": "2026-12-21",
       "title": "Left and right on every exercise",

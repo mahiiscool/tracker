@@ -550,6 +550,23 @@ function workingWeight(sets, repMin, kind) {
   return best.w;
 }
 
+// The weight a session really ended up at. Hitting the top of the range and then moving up in the same workout
+// counts as moved up, even when the first sets at the new weight are still under the range: 15 x 18, 20 x 8 is 20.
+// A test set more than one step up only counts if it got at least half the bottom of the range.
+function trainedWeight({ slot, ex, sets, rule = 'first' }) {
+  const W = workingWeight(sets, slot.repMin, ex.kind);
+  if (rule !== 'first' || ex.kind === 'bodyweight' || slot.amrap || isTimed(ex)) return W;
+  const list = [...sets].sort((a, b) => a.setNumber - b.setNumber);
+  const atW = list.filter((s) => (s.weight ?? 0) === W);
+  if (!topHit(atW, slot.sets, slot.repMax, rule)) return W;
+  const harder = (w) => (ex.kind === 'assisted' ? w < W - EPS : w > W + EPS);
+  const up = list.filter((s) => s.setNumber > atW[0].setNumber && s.reps > 0 && harder(s.weight ?? 0));
+  if (!up.length) return W;
+  const W2 = workingWeight(up, slot.repMin, ex.kind);
+  const best = Math.max(...up.filter((s) => (s.weight ?? 0) === W2).map((s) => s.reps));
+  return Math.abs(W2 - stepWeight(W, ex, true)) < EPS || best >= slot.repMin / 2 ? W2 : W;
+}
+
 // Did the sets at the working weight hit the top of the range?
 // rule 'first': the first set at that weight reached repMax.
 // rule 'all': every set of the slot reached repMax at that weight.
@@ -622,7 +639,7 @@ function nextTarget({ slot, ex, lastSets, prevSets = [], rule = 'first' }) {
 
   if (!sets.length) return firstTarget(slot);
 
-  const W = workingWeight(sets, repMin, ex.kind);
+  const W = trainedWeight({ slot, ex, sets, rule });
   const atW = sets.filter((s) => (s.weight ?? 0) === W);
   const weightOut = ex.kind === 'bodyweight' && W === 0 ? null : W;
   const hit = topHit(atW, n, repMax, rule);
@@ -729,7 +746,7 @@ function findBests(today, prior, kind) {
 // Estimated one rep max (Epley). Used by the charts later.
 function epley(w, r) { return w * (1 + r / 30); }
 
-return { isTimed, sortedLadder, stepWeight, workingWeight, topHit, stalled, nonIncreasing, nextTarget, repsAtWeight, firstTarget, findBests, epley };
+return { isTimed, sortedLadder, stepWeight, workingWeight, trainedWeight, topHit, stalled, nonIncreasing, nextTarget, repsAtWeight, firstTarget, findBests, epley };
 })();
 
 /* ===== js/ui.js ===== */
@@ -1117,7 +1134,7 @@ return { supported, permission, dueItems, refreshBadge, enable, disable, sendTes
 __m['js/targets.js'] = (function () {
 // Data access for workouts: history, weekly target snapshots and the baseline week.
 const { getAll, getAllByIndex, put, putMany, remove, getSetting, weekStart, parseDate } = __m['js/db.js'];
-const { nextTarget, firstTarget, isTimed, repsAtWeight, workingWeight } = __m['js/progression.js'];
+const { nextTarget, firstTarget, isTimed, repsAtWeight, trainedWeight } = __m['js/progression.js'];
 const { addDays } = __m['js/ui.js'];
 
 const DAY_ORDER = { mon: 0, tue: 1, wed: 2, thu: 3, fri: 4, sat: 5, sun: 6 };
@@ -1236,9 +1253,9 @@ async function siblingSlots(slot) {
 
 // A target after the same exercise was lifted on another day this week: that day's weight, with reps that fit it.
 // Hand edits stay. Returns null when nothing needs to change.
-function matchedTarget(row, slot, ex, sets, fromSlot) {
+function matchedTarget(row, slot, ex, sets, fromSlot, rule = 'first') {
   if (!row || row.overridden) return null;
-  const w = workingWeight(sets, (fromSlot || slot).repMin, ex.kind);
+  const w = trainedWeight({ slot: fromSlot || slot, ex, sets, rule });
   if (ex.kind === 'bodyweight' && !(w > 0)) return null;
   if (w === row.targetWeight) return null;
   const reps = isTimed(ex) ? row.targetReps : repsAtWeight({ slot, sets, weight: w });
@@ -1260,9 +1277,10 @@ async function syncWeightToSiblings(ex, sets, ws, fromSlot) {
   const slots = (await getAll('planSlots')).filter((s) => s.exerciseId === ex.id && s.id !== fromSlot.id);
   const rows = await weekTargets(ws);
   const done = await slotsLoggedInWeek(ws);
+  const rule = await getRule();
   for (const s of slots) {
     if (done.has(s.id)) continue;
-    const next = matchedTarget(rows.get(s.id), s, ex, sets, fromSlot);
+    const next = matchedTarget(rows.get(s.id), s, ex, sets, fromSlot, rule);
     if (next) await put('weeklyTargets', next);
   }
 }
@@ -4284,7 +4302,7 @@ __m['js/screens/workout.js'] = (function () {
 const { get, getAll, getAllByIndex, put, remove, getSetting, setSetting, dateStr, dayKey, weekStart, parseDate } = __m['js/db.js'];
 const { getDays, DAY_NAMES } = __m['js/seed.js'];
 const { loadPlan, loadHistory, weekTargets, ensureWeekTargets, refreshTargets, isBaselineWeek, saveTarget, getRule, targetText, syncWeightToSiblings, matchedTarget } = __m['js/targets.js'];
-const { workingWeight, stepWeight, nextTarget, findBests, isTimed } = __m['js/progression.js'];
+const { workingWeight, trainedWeight, stepWeight, nextTarget, findBests, isTimed } = __m['js/progression.js'];
 const fmtRep = (ex, n) => (isTimed(ex) ? `${n}s` : `${n}`);
 // A set logged with left and right shows both, like 8/7. The saved reps are the weaker side.
 const fmtSetReps = (ex, s) => (s.repsL != null && s.repsR != null ? fmtRep(ex, `${s.repsL}/${s.repsR}`) : fmtRep(ex, s.reps));
@@ -4729,7 +4747,7 @@ function prefillWeight(slot) {
     // The weight is read with that day's rep range, so 105 x 7 on a 6 to 10 day carries over as 105.
     const sameWeek = last.session.date && weekStart(parseDate(last.session.date)) === S.ws;
     const from = sameWeek && S.allSlots ? S.allSlots.find((x) => x.id === last.sets[0].slotId) : null;
-    const lw = workingWeight(last.sets, (from || slot).repMin, ex.kind);
+    const lw = trainedWeight({ slot: from || slot, ex, sets: last.sets, rule: S.rule });
     if (w == null || (sameWeek && !(tgt && tgt.overridden))) w = lw; // a target you typed by hand wins
   }
   if (w == null) w = slot.startWeight;
@@ -4748,7 +4766,7 @@ async function matchSameWeekTargets() {
     if (!last || !last.session.date || weekStart(parseDate(last.session.date)) !== S.ws) continue;
     if (last.sets[0].slotId === slot.id) continue;
     const from = (S.allSlots || []).find((x) => x.id === last.sets[0].slotId);
-    const row = matchedTarget(S.targets.get(slot.id), slot, S.exercises.get(slot.exerciseId), last.sets, from);
+    const row = matchedTarget(S.targets.get(slot.id), slot, S.exercises.get(slot.exerciseId), last.sets, from, S.rule);
     if (!row) continue;
     await put('weeklyTargets', row);
     S.targets.set(slot.id, row);
@@ -4847,12 +4865,28 @@ function moveUpBanner(slot, ex, rows) {
   return null;
 }
 
-function rowState(slot, ex, tgt, r, idx) {
+// Reps to aim for in one set. The target's reps only fit the target's weight, so after moving up mid workout
+// the goal is what you did at the new weight in the set before. The first set there aims for the bottom of the range.
+function setGoal(slot, ex, tgt, rows, i) {
+  const t = tgt && tgt.targetReps ? tgt.targetReps[i] ?? null : null;
+  const r = rows[i];
+  const w = r.weight ?? 0;
+  if (!tgt || tgt.targetWeight == null || w === tgt.targetWeight || isTimed(ex)) return { reps: t, from: 'target' };
+  const before = rows.slice(0, i).filter((x) => x.completed && x.reps > 0 && (x.weight ?? 0) === w);
+  if (before.length) return { reps: before[before.length - 1].reps, from: 'today' };
+  const harder = ex.kind === 'assisted' ? w < tgt.targetWeight : w > tgt.targetWeight;
+  return harder ? { reps: slot.repMin, from: 'new' } : { reps: t, from: 'lighter' };
+}
+
+function rowState(slot, ex, tgt, rows, idx) {
+  const r = rows[idx];
   if (!r.completed) return '';
   if (r.reps == null) return 'done';
-  const t = tgt && tgt.targetReps ? tgt.targetReps[idx] : null;
+  const g = setGoal(slot, ex, tgt, rows, idx);
   const sameWeight = !tgt || tgt.targetWeight == null || (r.weight ?? 0) === tgt.targetWeight;
-  if (t && sameWeight) return r.reps >= t ? 'done met' : 'done below';
+  if (g.reps && (sameWeight || g.from === 'today')) return r.reps >= g.reps ? 'done met' : 'done below';
+  // First set after moving up: under the range is expected there, so it is not marked as a miss.
+  if (g.from === 'new' && r.reps < slot.repMin) return 'done';
   if (r.reps >= slot.repMax) return 'done met';
   if (r.reps >= slot.repMin) return 'done';
   return 'done below';
@@ -4900,10 +4934,10 @@ function cardHtml(slot) {
   const hasPartial = slot.partialsOnLastSet;
   const sides = !!ex.sides;
   const setRows = rows.map((r, i) => {
-    const t = tgt && tgt.targetReps ? tgt.targetReps[i] : null;
+    const t = setGoal(slot, ex, tgt, rows, i).reps;
     const isLast = i === rows.length - 1;
     return `
-      <div class="setrow ${rowState(slot, ex, tgt, r, i)}" data-set="${r.id}">
+      <div class="setrow ${rowState(slot, ex, tgt, rows, i)}" data-set="${r.id}">
         <div class="setnum">${r.setNumber}</div>
         ${showW ? `<input data-f="weight" inputmode="decimal" placeholder="lb" value="${fmtW(r.weight)}">` : '<div></div>'}
         ${sides
@@ -5089,13 +5123,19 @@ async function toggleCheck(rowEl) {
   if (repsR === null && repsL !== null) repsR = repsL;
   let reps = lInput ? (repsL === null ? null : Math.min(repsL, repsR)) : int(rInput.value);
   if (reps === null) {
-    // One tap logs the target reps, but only when the weight matches the target. This works with F lit too,
+    // One tap logs the reps shown, but only when the weight matches the target or an earlier set today. This works with F lit too,
     // so a failure set still counts toward your next target instead of being saved with no reps.
     const tgt = S.targets.get(slot.id);
     const idx = row.setNumber - 1;
     const t = tgt && tgt.targetReps ? tgt.targetReps[idx] : null;
     const sameWeight = tgt && (tgt.targetWeight == null || (weight ?? 0) === tgt.targetWeight);
     if (t && sameWeight) reps = t;
+    else if (tgt && !sameWeight) {
+      const rows = S.sets.filter((x) => x.slotId === slot.id).sort((a, b) => a.setNumber - b.setNumber)
+        .map((x) => (x === row ? { ...x, weight } : x));
+      const g = setGoal(slot, ex, tgt, rows, rows.findIndex((x) => x.id === row.id));
+      if (g.from === 'today') reps = g.reps;
+    }
   }
   // F is lit and there is no target to fill in: log a set to failure with the reps lost.
   const lost = reps === null && row.failure;

@@ -731,7 +731,36 @@ async def t_skipped_set_no_stall(app):
     check(t['targetWeight'] == 44 and not t['suggestion'], f'a skipped set is not called a stall ({t["note"]})')
     await app.close('skipped set')
 
-TESTS = [t_real_data, t_skipped_set_no_stall, t_fits_the_phone, t_other_day_reps, t_finish_sync, t_opened_early, t_set_numbers, t_plan_edit, t_goal_numbers, t_rep_goal_no_seconds,
+async def t_move_up_mid_workout(app):
+    # 15 x 18, then 20 x 8: the 15 lb reps must not be used at 20, today, later this week or next week.
+    pg = await app.open(when=datetime.datetime(2026, 11, 30, 18, 0), hash='#/privacy')
+    s = await _slots(pg)
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}]))
+    await pg.evaluate(db_put('planSlots', [{**s['mon_wristCurl'], 'sets': 3, 'repMin': 12, 'repMax': 15}, {**s['fri_wristCurl'], 'sets': 2, 'repMin': 12, 'repMax': 15}]))
+    await pg.evaluate(db_put('weeklyTargets', [_target(9900, 'mon_wristCurl', 'wristCurl', 15, [13, 11, 11]),
+                                               _target(9901, 'fri_wristCurl', 'wristCurl', 15, [13, 11])]))
+    await app.go('#/workout/mon', 900)
+    card = pg.locator('.ex[data-slot="mon_wristCurl"]')
+    reps, check_ = card.locator('[data-f="reps"]'), card.locator('[data-act="check"]')
+    await card.locator('[data-f="weight"]').first.fill('15'); await reps.first.fill('18')
+    await check_.first.click(); await pg.wait_for_timeout(200)
+    await card.locator('[data-act="moveup"]').click(); await pg.wait_for_timeout(200)
+    check(await reps.nth(1).get_attribute('placeholder') == '12', 'the first set after moving up aims for the bottom of the range')
+    await reps.nth(1).fill('8'); await check_.nth(1).click(); await pg.wait_for_timeout(200)
+    check('below' not in await card.locator('.setrow').nth(1).get_attribute('class'), 'and is not marked as a miss')
+    check(await reps.nth(2).get_attribute('placeholder') == '8', 'the next set aims for what you just did at the new weight')
+    await check_.nth(2).click(); await pg.wait_for_timeout(200)
+    check(await reps.nth(2).input_value() == '8', 'one tap logs it')
+    await pg.click('[data-act="finish"]'); await pg.wait_for_timeout(600)
+    t = (await _targets(pg))['fri_wristCurl']
+    check((t['targetWeight'], t['targetReps']) == (20, [9, 9]), f"Friday takes the new weight and its reps ({t['targetWeight']}, {t['targetReps']})")
+    await pg.clock.set_fixed_time(datetime.datetime(2026, 12, 7, 18, 0))
+    await app.go('#/workout/mon'); await pg.reload(); await pg.wait_for_timeout(900)
+    t = (await _targets(pg, '2026-12-07'))['mon_wristCurl']
+    check((t['targetWeight'], t['targetReps']) == (20, [9, 9, 9]), f"next week does too ({t['targetWeight']}, {t['targetReps']})")
+    await app.close('move up mid workout')
+
+TESTS = [t_move_up_mid_workout, t_real_data, t_skipped_set_no_stall, t_fits_the_phone, t_other_day_reps, t_finish_sync, t_opened_early, t_set_numbers, t_plan_edit, t_goal_numbers, t_rep_goal_no_seconds,
          t_food_polish, t_slow_network, t_sides_old_sets, t_sides_button, t_sides, t_same_machine, t_check_updates, t_targets, t_scorecard_unfinished, t_seat, t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
          t_report_midweek, t_broken_card_isolated, t_backup_roundtrip]
 
