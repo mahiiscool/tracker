@@ -4310,6 +4310,7 @@ const { esc, fmtW, fmtDate, openSheet, CHECK, addDays } = __m['js/ui.js'];
 const { openAddExercise, removeSlot } = __m['js/plan.js'];
 const { openOrganize } = __m['js/organize.js'];
 const { openSkipSheet, undoSkip, miniSlots } = __m['js/skip.js'];
+const { safe } = __m['js/errlog.js'];
 
 let S = null;          // live session state
 let restHandle = null; // rest timer interval
@@ -4507,7 +4508,8 @@ async function renderList(el, dayList) {
   const baseline = await isBaselineWeek(ws);
   const opened = await sessionsThisWeek(ws);
   // Sessions that were only opened (nothing logged, not skipped, not finished) do not count as started.
-  const loggedIds = new Set((await getAll('sets')).filter((r) => r.completed).map((r) => r.sessionId));
+  const allSets = await getAll('sets');
+  const loggedIds = new Set(allSets.filter((r) => r.completed).map((r) => r.sessionId));
   const sessions = opened.filter((s) => s.skipped || s.finishedAt || loggedIds.has(s.id));
   const today = dayKey();
 
@@ -4528,6 +4530,7 @@ async function renderList(el, dayList) {
     const daySlots = slots.filter((s) => s.day === d);
     const sess = latest(sessions.filter((s) => daysOf(s).includes(d)));
     const st = statusOf(sess, d);
+    const wt = sess ? workoutTime(allSets.filter((r) => r.sessionId === sess.id)) : null;
     const rows = daySlots.map((s) => {
       const ex = exercises.get(s.exerciseId);
       const t = targets.get(s.id);
@@ -4550,7 +4553,7 @@ async function renderList(el, dayList) {
       <div class="card">
         <h3>${DAY_NAMES[d]}${d === today ? ', today' : ''}</h3>
         <h2>${esc(info.title)}</h2>
-        <div class="muted small">${esc(info.subtitle || '')}${st.text ? ', ' + st.text : ''}</div>
+        <div class="muted small">${esc(info.subtitle || '')}${st.text ? ', ' + st.text : ''}${wt && wt.mins ? `, ${fmtMins(wt.mins)}` : ''}</div>
         ${daySlots.length > 1 ? `<button class="btn secondary" data-act="organize" data-day="${d}">Organize exercises</button>` : ''}
         <a class="btn ${d === today ? '' : 'secondary'}" href="#/workout/${sess ? sess.day : d}" style="text-decoration:none;text-align:center;line-height:52px">${st.label}</a>
         ${!sess ? `<a class="link" href="#/workout/${d}?combine" style="display:block;text-align:center;line-height:44px;text-decoration:none">Combine with another day</a>` : ''}
@@ -4841,6 +4844,7 @@ function draw() {
         <div class="total">Reps this session <b id="reptotal">0</b></div>
         <button class="finish" data-act="finish">Finish</button>
       </div>
+      <div id="worktime" class="small muted" hidden></div>
     </div>`;
   el.onclick = onClick;
   el.onchange = onChange;
@@ -5038,6 +5042,12 @@ function updateTotal() {
   const total = S.sets.filter((r) => r.completed && !isTimed(S.exercises.get(r.exerciseId))).reduce((a, r) => a + (r.reps || 0), 0);
   const t = document.getElementById('reptotal');
   if (t) t.textContent = total;
+  const w = document.getElementById('worktime');
+  const wt = workoutTime(S.sets);
+  if (w) {
+    w.hidden = !wt;
+    w.textContent = !wt ? '' : wt.mins ? `First set ${fmtClock(wt.first)}, last set ${fmtClock(wt.last)}, ${fmtMins(wt.mins)}` : `First set logged ${fmtClock(wt.first)}`;
+  }
 }
 
 function flash(input) {
@@ -5072,6 +5082,7 @@ async function saveField(e, refresh) {
   const row = S.sets.find((r) => r.id === Number(rowEl.dataset.set));
   if (!row) return;
   const f = input.dataset.f;
+  const had = typedReps(row);
   // A set logged before left and right was turned on has one number, which stands for both sides.
   if ((f === 'repsL' || f === 'repsR') && row.completed && row.reps != null) {
     row.repsL = row.repsL ?? row.reps;
@@ -5085,6 +5096,8 @@ async function saveField(e, refresh) {
   if (f === 'reps') { row.repsL = null; row.repsR = null; }
   // Changing one side of a logged set keeps its reps at the weaker side.
   if ((f === 'repsL' || f === 'repsR') && row.completed && row.repsL != null && row.repsR != null) row.reps = Math.min(row.repsL, row.repsR);
+  // When you typed the reps is when you did the set, even if the check is tapped later or never.
+  if (!row.completed && typedReps(row) !== had) row.typedAt = typedReps(row) > 0 ? Date.now() : null;
   await put('sets', row);
   if (refresh && row.completed) {
     refreshCard(row.slotId);
@@ -5101,6 +5114,8 @@ async function toggleCheck(rowEl) {
 
   if (row.completed) {
     row.completed = false;
+    row.typedAt = null;
+    row.offAt = Date.now();
     await put('sets', row);
     refreshCard(row.slotId);
     updateTotal();
@@ -5148,7 +5163,10 @@ async function toggleCheck(rowEl) {
   row.repsR = lInput ? repsR : null;
   row.partials = pInput ? int(pInput.value) : null;
   row.completed = true;
-  row.at = Date.now();
+  // Unchecking a set to fix a typo and checking it again keeps its first time.
+  const fixing = row.at && row.offAt && Date.now() - row.offAt < 3 * 60000;
+  if (!fixing) row.at = row.typedAt || Date.now();
+  row.offAt = null;
   await put('sets', row);
   if (!S) return; // left the screen while it saved
   // The baseline week is the first week a set is actually logged, not the first week a workout was opened.
@@ -5358,6 +5376,25 @@ function typedReps(r) {
   return sides.length ? Math.min(...sides) : r.reps > 0 ? r.reps : 0;
 }
 
+// The real length of a workout: from the first set logged to the last one. Finish does not matter.
+// A set logged more than 90 minutes away from the rest (fixed or added later at home) is left out.
+// Returns null when no set has a time, like workouts from before times were saved.
+function workoutTime(sets) {
+  const rows = sets.filter((r) => r.completed && r.at).sort((a, b) => a.at - b.at || a.setNumber - b.setNumber);
+  if (!rows.length) return null;
+  const blocks = [[rows[0]]];
+  for (let i = 1; i < rows.length; i++) {
+    if (rows[i].at - rows[i - 1].at > 90 * 60000) blocks.push([]);
+    blocks[blocks.length - 1].push(rows[i]);
+  }
+  const main = blocks.reduce((a, b) => (b.length > a.length ? b : a));
+  const first = main[0].at;
+  const last = main[main.length - 1].at;
+  return { first, last, rows: main, left: rows.length - main.length, mins: main.length > 1 ? Math.max(1, Math.round((last - first) / 60000)) : null };
+}
+const fmtClock = (ms) => new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+const fmtMins = (m) => (m < 60 ? `${m} min` : `${Math.floor(m / 60)} hr${m % 60 ? ` ${m % 60} min` : ''}`);
+
 let finishing = false;
 async function finish() {
   if (!S || finishing) return;
@@ -5374,6 +5411,7 @@ async function finishNow() {
       r.reps = typedReps(r);
       if (r.repsL != null || r.repsR != null) { r.repsL = r.repsL ?? r.reps; r.repsR = r.repsR ?? r.reps; }
       r.completed = true;
+      if (r.typedAt) r.at = r.typedAt;
       await put('sets', r);
     }
     if (!(await getSetting('baselineWeek', null))) await setSetting('baselineWeek', S.ws);
@@ -5509,12 +5547,22 @@ async function renderSummary(el, session) {
     }
   }
 
-  // First check to last check. Older workouts have no set times, so they use open to Finish,
+  // First set logged to last set logged. Older workouts have no set times, so they use open to Finish,
   // unless Finish was tapped hours later, which says nothing about the workout.
-  const at = allSets.filter((x) => x.completed && x.at).map((x) => x.at);
-  const span = at.length > 1 ? Math.max(...at) - Math.min(...at)
-    : session.startedAt && session.finishedAt ? session.finishedAt - session.startedAt : 0;
-  const mins = span > 0 && span < 5 * 3600000 ? Math.max(1, Math.round(span / 60000)) : null;
+  const wt = workoutTime(allSets);
+  const span = !wt && session.startedAt && session.finishedAt ? session.finishedAt - session.startedAt : 0;
+  const mins = wt ? wt.mins : span > 0 && span < 5 * 3600000 ? Math.max(1, Math.round(span / 60000)) : null;
+  const nameOf = (r) => (slots.find((x) => x.id === r.slotId) || {}).label || (exercises.get(r.exerciseId) || {}).name || 'Exercise';
+  const timeCard = !wt ? '' : await safe('Workout time', () => `
+    <div class="card" id="timecard"><h3>Workout time</h3>
+      <div class="row"><div class="name">First set logged</div><div class="scheme">${fmtClock(wt.first)}</div></div>
+      ${wt.mins ? `<div class="row"><div class="name">Last set logged</div><div class="scheme">${fmtClock(wt.last)}</div></div>
+      <div class="row"><div class="name">Total time</div><div class="scheme">${fmtMins(wt.mins)}</div></div>` : ''}
+      ${wt.left ? `<div class="muted small">${wt.left} ${wt.left === 1 ? 'set' : 'sets'} logged at another time ${wt.left === 1 ? 'is' : 'are'} not counted here.</div>` : ''}
+      <details class="targets"><summary>Time of every set</summary>
+        ${wt.rows.map((r) => `<div class="row"><div class="name">${esc(nameOf(r))}, set ${r.setNumber}</div><div class="scheme">${fmtClock(r.at)}</div></div>`).join('')}
+      </details>
+    </div>`);
   const list = (title, items, empty) => `
     <div class="card"><h3>${title}</h3>
       ${items.length ? items.map((t) => `<div class="row"><div>${t}</div></div>`).join('') : `<div class="muted small">${empty}</div>`}
@@ -5538,6 +5586,7 @@ async function renderSummary(el, session) {
       <div><b>${Math.round(volume).toLocaleString()}</b><span>lb volume</span></div>
       ${mins ? `<div><b>${mins}</b><span>minutes</span></div>` : ''}
     </div>
+    ${timeCard}
     ${baseline ? `<div class="card"><h3>Baseline week</h3><div>Logged. Your targets are built next Monday from what you lifted this week.</div></div>` : ''}
     ${list('New bests', bests, 'None this time.')}
     ${list('Move up next time', moveUps, 'Nothing hit the top of its range yet.')}

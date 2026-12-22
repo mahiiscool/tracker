@@ -2,6 +2,16 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v53",
+      "date": "2026-12-21",
+      "title": "Your real workout time",
+      "items": [
+        { "type": "new", "text": "The bar at the bottom of a workout now shows when you logged your first set, when you logged your last one, and the time between them. You do not need to tap Finish." },
+        { "type": "new", "text": "The summary has a Workout time card with your first set, last set, total time, and the time of every set. The Workout tab shows the total next to each day too." },
+        { "type": "fix", "text": "Fixing a typo in a set, or adding a forgotten set hours later, no longer changes your workout time. Reps you typed but did not check keep the time you typed them." }
+      ]
+    },
+    {
       "version": "v52",
       "date": "2026-12-21",
       "title": "Moving up mid workout counts",

@@ -760,7 +760,56 @@ async def t_move_up_mid_workout(app):
     check((t['targetWeight'], t['targetReps']) == (20, [9, 9, 9]), f"next week does too ({t['targetWeight']}, {t['targetReps']})")
     await app.close('move up mid workout')
 
-TESTS = [t_move_up_mid_workout, t_real_data, t_skipped_set_no_stall, t_fits_the_phone, t_other_day_reps, t_finish_sync, t_opened_early, t_set_numbers, t_plan_edit, t_goal_numbers, t_rep_goal_no_seconds,
+async def t_workout_time(app):
+    pg = await app.open(when=datetime.datetime(2026, 11, 30, 17, 0), hash='#/privacy')
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}]))
+    await app.go('#/workout/mon', 900)
+    pg.on('dialog', lambda d: asyncio.ensure_future(d.accept()))
+    bar = pg.locator('#worktime')
+    row = lambda i: pg.locator('.setrow').nth(i)
+    async def fill(i, reps):
+        w = row(i).locator('[data-f="weight"]')
+        if await w.count(): await w.fill('50')
+        await row(i).locator('[data-f="reps"], [data-f="repsL"]').first.fill(str(reps))
+        await pg.wait_for_timeout(100)
+    async def tap(i):
+        await row(i).locator('[data-act="check"]').click(); await pg.wait_for_timeout(200)
+    async def later(m):
+        await pg.clock.fast_forward(m * 60000)
+    check(not await bar.is_visible(), 'no workout time before the first set')
+    await later(10)  # standing around with the workout open does not count
+    await fill(0, 10); await tap(0)
+    check(await bar.inner_text() == 'First set logged 5:10 PM', f'the first set shows its time ({await bar.inner_text()})')
+    await later(20); await fill(1, 9); await tap(1)
+    await later(45); await fill(2, 8)  # typed at 6:15, never checked
+    check('5:30' in await bar.inner_text() and '20 min' in await bar.inner_text(), f'bar runs first to last ({await bar.inner_text()})')
+    # Fixing a typo later keeps the time of the set.
+    await later(10); await tap(1); await fill(1, 7); await tap(1)
+    check('last set 5:30 PM, 20 min' in await bar.inner_text(), f'a typo fix keeps the time ({await bar.inner_text()})')
+    # A set unchecked and really done later takes the new time.
+    await tap(1); await later(5); await tap(1)
+    check('last set 6:30 PM, 1 hr 20 min' in await bar.inner_text(), f'a set redone later takes the new time ({await bar.inner_text()})')
+    await app.go('#/workout')
+    check('1 hr 20 min' in await pg.inner_text('#app, body'), 'the Workout tab shows the time without Finish')
+    await app.go('#/workout/mon', 900)
+    check('1 hr 20 min' in await bar.inner_text(), 'the time is still there after leaving and coming back')
+    # A forgotten set added at night is left out.
+    await later(180); await fill(3, 6); await tap(3)
+    check('1 hr 20 min' in await bar.inner_text(), f'a set added hours later is left out ({await bar.inner_text()})')
+    await pg.click('[data-act="finish"]'); await pg.wait_for_timeout(700)
+    card = await pg.inner_text('#timecard')
+    check('5:10 PM' in card and '6:30 PM' in card and '1 hr 20 min' in card and '1 set logged at another time' in card, f'the summary shows it ({card!r})')
+    check('80' in await pg.inner_text('.stats'), 'and the minutes match')
+    db = await pg.evaluate(DB_DUMP)
+    at = [datetime.datetime.fromtimestamp(x['at'] / 1000).strftime('%H:%M') for x in db['sets'] if x['completed'] and x['reps'] == 8]
+    check(at == ['18:15'], f'reps typed but not checked keep the time they were typed ({at})')
+    await pg.click('#timecard summary')
+    check(await pg.locator('#timecard details .row').count() == 3, 'every set is listed with its time')
+    over = await pg.evaluate('document.documentElement.scrollWidth - innerWidth')
+    check(over <= 0, 'nothing runs off the side')
+    await app.close('workout time')
+
+TESTS = [t_workout_time, t_move_up_mid_workout, t_real_data, t_skipped_set_no_stall, t_fits_the_phone, t_other_day_reps, t_finish_sync, t_opened_early, t_set_numbers, t_plan_edit, t_goal_numbers, t_rep_goal_no_seconds,
          t_food_polish, t_slow_network, t_sides_old_sets, t_sides_button, t_sides, t_same_machine, t_check_updates, t_targets, t_scorecard_unfinished, t_seat, t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
          t_report_midweek, t_broken_card_isolated, t_backup_roundtrip]
 
