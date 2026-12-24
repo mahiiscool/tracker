@@ -2,6 +2,18 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v55",
+      "date": "2026-12-23",
+      "title": "Edge Fitness days",
+      "items": [
+        { "type": "new", "text": "Every workout day now has an Edge Fitness version. Pick My gym or Edge Fitness on Today, on the Workout tab or inside a workout." },
+        { "type": "new", "text": "Machines and cables at Edge keep their own weights, targets, seat settings and history, so they never change the numbers at your gym. Your first time on each one, the weight is empty and you type what you use." },
+        { "type": "new", "text": "Dumbbells, wrist curls, reverse curls, dips, pull ups, chin ups and planks share one history at both gyms, because those weigh the same anywhere." },
+        { "type": "new", "text": "Started on the wrong gym? Tap the other one inside the workout and the sets you logged move over." },
+        { "type": "new", "text": "Settings has a plan for each gym, so you can add, remove or edit Edge exercises without touching your regular days." }
+      ]
+    },
+    {
       "version": "v54",
       "date": "2026-12-22",
       "title": "Quick taps and small slips",

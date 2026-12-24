@@ -487,6 +487,95 @@ async function mergeSameMachine() {
 return { sidesDefault, mergeSameMachine, fixSetNumbers, fixSteps, splitCrunch, migrateTimed, PLAN, HISTORY, DAY_ORDER, getDays, DAY_NAMES, PRESETS, NUTRITION, PLAN_VERSION, buildPlan, seedIfEmpty, migratePlan };
 })();
 
+/* ===== js/gym.js ===== */
+__m['js/gym.js'] = (function () {
+// A second gym. Every training day has an Edge Fitness version with its own plan slots, kept under the day
+// key "mon@edge". Machines and cables there are their own exercises (id ending in @edge), so their weights,
+// targets and history never mix with the ones at your gym. Dumbbells, bodyweight and timed holds weigh the
+// same anywhere, so both gyms share one history for those.
+// A session keeps its plain day ("mon") plus gym: 'edge', so a Monday at Edge still counts as Monday.
+const { getAll, put, putMany, getSetting, setSetting, weekStart, parseDate } = __m['js/db.js'];
+const { DAY_NAMES } = __m['js/seed.js'];
+
+const TAG = '@edge';
+const GYMS = [{ id: 'home', label: 'My gym' }, { id: 'edge', label: 'Edge Fitness' }];
+for (const k of Object.keys(DAY_NAMES)) DAY_NAMES[k + TAG] = `${DAY_NAMES[k]} at Edge Fitness`;
+
+const isEdge = (id) => String(id || '').endsWith(TAG);
+const baseDay = (day) => (isEdge(day) ? day.slice(0, -TAG.length) : day);
+const planDay = (day, gym) => (gym === 'edge' ? baseDay(day) + TAG : baseDay(day));
+const gymOf = (session) => (session && session.gym === 'edge' ? 'edge' : 'home');
+const atOther = (id) => (isEdge(id) ? id.slice(0, -TAG.length) : id + TAG);
+
+async function hasEdge() { return getSetting('edgeV1', false); }
+async function currentGym() { return (await hasEdge()) && (await getSetting('gym', 'home')) === 'edge' ? 'edge' : 'home'; }
+async function setGym(gym) { await setSetting('gym', gym === 'edge' ? 'edge' : 'home'); }
+
+// Weights that are the same at every gym.
+function sameAnywhere(ex, label = '') {
+  if (ex.kind === 'bodyweight' || ex.timed) return true;
+  if (ex.kind === 'assisted') return false;
+  const n = `${ex.name} ${label}`;
+  if (/machine|cable|rope|smith|plate loaded|pec deck/i.test(n)) return false;
+  return /dumbbell|\bdb\b|barbell|kettlebell|hammer curl|wrist curl|reverse curl|lateral raise/i.test(n);
+}
+
+// The Edge copy of a machine. Starts with no weight, seat or stack, because those are different there.
+function edgeCopy(ex) {
+  return { ...ex, id: ex.id + TAG, name: `${ex.name} (Edge)`, increment: 5, weightLadder: null, seat: '', notes: '', gym: 'edge' };
+}
+async function edgeVersion(ex) {
+  if (ex.gym === 'edge' || sameAnywhere(ex)) return ex;
+  const have = (await getAll('exercises')).find((e) => e.id === ex.id + TAG);
+  if (have) return have;
+  const copy = edgeCopy(ex);
+  await put('exercises', copy);
+  return copy;
+}
+
+// Copies the plan into Edge days. Runs once. Only for Mahi's plan: a friend's setup has no seeded exercises.
+async function addEdgeDays() {
+  if (await hasEdge()) return;
+  const exs = new Map((await getAll('exercises')).map((e) => [e.id, e]));
+  if (!exs.has('legPress')) return;
+  const slots = await getAll('planSlots');
+  const free = new Map();
+  for (const s of slots) if (exs.has(s.exerciseId)) free.set(s.exerciseId, free.get(s.exerciseId) || sameAnywhere(exs.get(s.exerciseId), s.label));
+  const copies = [...free].filter(([, same]) => !same).map(([id]) => edgeCopy(exs.get(id)));
+  await putMany('exercises', copies);
+  await putMany('planSlots', slots.filter((s) => free.has(s.exerciseId)).map((s) => ({
+    ...s, id: s.id + TAG, day: planDay(s.day, 'edge'),
+    exerciseId: free.get(s.exerciseId) ? s.exerciseId : s.exerciseId + TAG,
+    startWeight: free.get(s.exerciseId) ? s.startWeight : null,
+  })));
+  await setSetting('edgeV1', true);
+}
+
+// Each day is done at one gym a week, so only that gym's slots count toward goals.
+// Returns (weekStart, slot) => true when the slot belongs to the gym used for that day. A day not lifted yet
+// follows the gym you have picked now; in past weeks it counts as your gym.
+async function slotCounts() {
+  const now = weekStart();
+  const cur = await currentGym();
+  const logged = new Set((await getAll('sets')).filter((r) => r.completed).map((r) => r.sessionId));
+  const used = new Map();
+  for (const s of (await getAll('sessions')).sort((a, b) => a.id - b.id)) {
+    if (s.imported || !s.date || !logged.has(s.id)) continue;
+    const wk = weekStart(parseDate(s.date));
+    for (const d of s.comboDays && s.comboDays.length ? s.comboDays : [s.day]) used.set(`${wk}|${d}`, gymOf(s));
+  }
+  return (ws, slot) => {
+    const gym = used.get(`${ws}|${baseDay(slot.day)}`) || (ws >= now ? cur : 'home');
+    return isEdge(slot.day) === (gym === 'edge');
+  };
+}
+
+const gymButtons = (cur) => `<div class="segs gympick">${GYMS.map((g) =>
+  `<button class="seg ${g.id === cur ? 'on' : ''}" data-act="gym" data-val="${g.id}" aria-pressed="${g.id === cur}">${g.label}</button>`).join('')}</div>`;
+
+return { isEdge, baseDay, planDay, gymOf, atOther, hasEdge, currentGym, setGym, sameAnywhere, edgeVersion, addEdgeDays, slotCounts, gymButtons };
+})();
+
 /* ===== js/progression.js ===== */
 __m['js/progression.js'] = (function () {
 // Progression logic. Pure functions only: no DOM and no database, so it is easy to test.
@@ -1147,12 +1236,15 @@ const { getAll, getAllByIndex, put, putMany, remove, getSetting, weekStart, pars
 const { nextTarget, firstTarget, isTimed, repsAtWeight, trainedWeight } = __m['js/progression.js'];
 const { addDays } = __m['js/ui.js'];
 
+const { isEdge, baseDay } = __m['js/gym.js'];
+
 const DAY_ORDER = { mon: 0, tue: 1, wed: 2, thu: 3, fri: 4, sat: 5, sun: 6 };
+const dayRank = (day) => DAY_ORDER[baseDay(day)] + (isEdge(day) ? 10 : 0); // Edge days after the regular ones
 
 async function loadPlan() {
   const exercises = new Map((await getAll('exercises')).map((e) => [e.id, e]));
   const slots = (await getAll('planSlots')).sort(
-    (a, b) => DAY_ORDER[a.day] - DAY_ORDER[b.day] || a.order - b.order
+    (a, b) => dayRank(a.day) - dayRank(b.day) || a.order - b.order
   );
   return { exercises, slots };
 }
@@ -1480,10 +1572,11 @@ async function liftData() {
     weekly.set(exId, rows.sort((a, b) => a.week.localeCompare(b.week)));
   }
 
-  const slotIds = new Set(slots.map((s) => s.id));
+  const slotById = new Map(slots.map((s) => [s.id, s]));
+  const counts = await __m['js/gym.js'].slotCounts();
   const goals = new Map(); // exId -> Map(week -> goal)
   for (const r of await getAll('weeklyTargets')) {
-    if (!slotIds.has(r.slotId) || !r.totalRepGoal) continue;
+    if (!slotById.has(r.slotId) || !r.totalRepGoal || !counts(r.weekStart, slotById.get(r.slotId))) continue;
     if (!goals.has(r.exerciseId)) goals.set(r.exerciseId, new Map());
     const g = goals.get(r.exerciseId);
     g.set(r.weekStart, (g.get(r.weekStart) || 0) + r.totalRepGoal);
@@ -3680,6 +3773,8 @@ const { getAll, getAllByIndex, put, remove, getSetting, setSetting, dateStr, wee
 const { loadPlan } = __m['js/targets.js'];
 const { esc, openSheet } = __m['js/ui.js'];
 
+const { currentGym, planDay, isEdge, atOther } = __m['js/gym.js'];
+
 const REASONS = [
   'Sick', 'Injured or sore', 'Tired', 'School', 'Work', 'No time', 'Gym closed or too busy', 'Other',
 ];
@@ -3698,9 +3793,12 @@ async function miniExerciseIds() {
 async function miniSlots(day) {
   const { exercises, slots } = await loadPlan();
   const ids = await miniExerciseIds();
+  const gym = await currentGym();
+  const here = slots.filter((s) => isEdge(s.day) === (gym === 'edge'));
   const out = [];
   for (const id of ids) {
-    const pick = slots.find((s) => s.exerciseId === id && s.day === day) || slots.find((s) => s.exerciseId === id);
+    const mine = here.filter((s) => s.exerciseId === id || (gym === 'edge' && s.exerciseId === atOther(id)));
+    const pick = mine.find((s) => s.day === planDay(day, gym)) || mine[0] || slots.find((s) => s.exerciseId === id);
     if (pick) out.push({ slot: pick, name: exercises.get(id).name });
   }
   return out;
@@ -3730,7 +3828,7 @@ async function recordSkip(day, reason, note, mini) {
     finishedAt: mini ? null : Date.now(),
     notes: '', exerciseNotes: {},
     skipped: true, skipReason: reason, skipNote: note || '',
-    mini: !!mini, miniSlotIds: slots,
+    mini: !!mini, miniSlotIds: slots, gym: await currentGym(),
   };
   session.id = await put('sessions', session);
   // A mini workout is real data, so it counts as the baseline week. A plain skip does not.
@@ -3794,7 +3892,7 @@ async function openSkipSheet(day, dayTitle, onDone) {
 async function openMiniPicker(onDone) {
   const { exercises } = await loadPlan();
   const current = new Set(await miniExerciseIds());
-  const list = [...exercises.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const list = [...exercises.values()].filter((x) => x.gym !== 'edge').sort((a, b) => a.name.localeCompare(b.name));
   const { root, close } = openSheet(`
     <h2>Mini workout</h2>
     <p class="muted">What you can offer yourself on a skipped day. Keep it to three or four.</p>
@@ -3824,6 +3922,7 @@ const { isTimed } = __m['js/progression.js'];
 const { maybeAutoAdjust, undoAuto, dismissAuto } = __m['js/autotargets.js'];
 const { friendSetupSheet } = __m['js/screens/setup.js'];
 const { ensureWeekTargets, weekTargets, isBaselineWeek, loadPlan } = __m['js/targets.js'];
+const { currentGym, setGym, hasEdge, planDay, gymOf, slotCounts, gymButtons } = __m['js/gym.js'];
 const { dailyWeights, waistEntries, targetFor } = __m['js/stats.js'];
 const { weighInHtml, proteinNote, saveWeighIn } = __m['js/screens/weight.js'];
 const { checkInStatus, computeCheckIn, applyDelta, saveCheckIn } = __m['js/checkin.js'];
@@ -3863,7 +3962,9 @@ async function render(el) {
   const baseline = await isBaselineWeek(ws);
   const targets = await weekTargets(ws);
   // Seconds from timed holds are not reps, so they stay out of the rep goal.
-  const live = new Set(allSlots.filter((s) => !isTimed(allEx.get(s.exerciseId))).map((s) => s.id));
+  const counts = await slotCounts();
+  const gym = await currentGym();
+  const live = new Set(allSlots.filter((s) => counts(ws, s) && !isTimed(allEx.get(s.exerciseId))).map((s) => s.id));
   let goal = 0;
   for (const r of targets.values()) if (live.has(r.slotId)) goal += r.totalRepGoal || 0;
   const weekLine = baseline ? 'Baseline week, log what you lift' : `Week goal ${goal} reps`;
@@ -3873,7 +3974,6 @@ async function render(el) {
   await safe('Today workout card', async () => {
   const info = dmap.get(key);
   if (info) {
-    const n = allSlots.filter((s) => s.day === key).length;
     const sessions = (await getAll('sessions')).filter((s) =>
       !s.imported && (s.day === key || (s.comboDays || []).includes(key)) && (s.date === today || (!s.finishedAt && s.weekStart === ws)));
     let sess = sessions.sort((a, b) => a.id - b.id).pop();
@@ -3882,7 +3982,9 @@ async function render(el) {
       const logged = (await getAllByIndex('sets', 'sessionId', sess.id)).some((r) => r.completed);
       if (!logged) sess = undefined;
     }
+    const n = allSlots.filter((s) => s.day === planDay(key, sess ? gymOf(sess) : gym)).length;
     const skippedOnly = sess && sess.skipped && !sess.mini;
+    const gymNote = sess && !skippedOnly && gymOf(sess) === 'edge' ? 'At Edge Fitness. ' : '';
     const label = !n ? 'Add exercises' : !sess ? 'Start workout' : skippedOnly ? 'View skipped day' : sess.finishedAt ? 'View summary' : 'Resume';
     const skipNote = skippedOnly ? `Skipped today: ${esc(sess.skipReason || 'no reason')}. ` : '';
     const href = n ? `#/workout/${sess ? sess.day : key}` : '#/settings';
@@ -3892,7 +3994,8 @@ async function render(el) {
         <h3>Today's workout</h3>
         <h2>${esc(info.title)}</h2>
         <div class="muted">${esc(info.subtitle || '')}</div>
-        <div class="small muted" style="margin-top:8px">${skipNote}${comboNote}${n} exercises. ${weekLine}.</div>
+        <div class="small muted" style="margin-top:8px">${skipNote}${comboNote}${gymNote}${n} exercises. ${weekLine}.</div>
+        ${!sess && await hasEdge() ? gymButtons(gym) : ''}
         <a class="btn" href="${href}" style="text-decoration:none;text-align:center;line-height:52px">${label}</a>
         ${n && !sess ? `<a class="link" href="#/workout/${key}?combine" style="display:block;text-align:center;line-height:44px;margin-top:8px;text-decoration:none">Combine with a missed day</a>` : ''}
         ${n && !sess ? `<button class="link" data-act="skipday" data-day="${key}" style="display:block;margin:0 auto">Skip this day</button>` : ''}
@@ -3900,7 +4003,7 @@ async function render(el) {
   } else {
     const next = nextTrainingDay(now, days.map((d) => d.key));
     const ninfo = dmap.get(next);
-    const n = allSlots.filter((s) => s.day === next).length;
+    const n = allSlots.filter((s) => s.day === planDay(next, gym)).length;
     workout = `
       <div class="card">
         <h3>Today</h3>
@@ -4023,6 +4126,7 @@ async function render(el) {
     if (act === 'autook') { await dismissAuto(); return render(el); }
     if (act === 'autoundo') { await undoAuto(today); return render(el); }
     if (act === 'notme') return friendSetupSheet();
+    if (act === 'gym') { await setGym(b.dataset.val); return render(el); }
     if (act === 'skipday') {
       const info = dmap.get(b.dataset.day);
       return openSkipSheet(b.dataset.day, info.title, (session, mini) => {
@@ -4050,6 +4154,7 @@ const { isTimed } = __m['js/progression.js'];
 // Plan editing: add, remove, reorder and create exercises. Used by Settings and by the session screen.
 const { getAll, getAllByIndex, put, putMany, remove } = __m['js/db.js'];
 const { refreshAfterPlanEdit } = __m['js/targets.js'];
+const { isEdge, atOther, sameAnywhere, edgeVersion } = __m['js/gym.js'];
 const { DAY_NAMES } = __m['js/seed.js'];
 const { esc, fmtW, openSheet } = __m['js/ui.js'];
 
@@ -4097,7 +4202,11 @@ async function moveSlot(slotId, dir) {
 
 // Sheet for adding an exercise to a day, either one you already have or a brand new one.
 async function openAddExercise(day, onDone) {
-  const exercises = (await getAll('exercises')).sort((a, b) => a.name.localeCompare(b.name));
+  // Each gym lists its own machines. At Edge, a machine without an Edge copy yet gets one when you add it.
+  const edge = isEdge(day);
+  const every = (await getAll('exercises')).sort((a, b) => a.name.localeCompare(b.name));
+  const ids = new Set(every.map((e) => e.id));
+  const exercises = every.filter((e) => (edge ? e.gym === 'edge' || !ids.has(atOther(e.id)) : e.gym !== 'edge'));
   const slots = await getAll('planSlots');
   const here = new Set(slots.filter((s) => s.day === day).map((s) => s.exerciseId));
   const opts = exercises.map((e) => `<option value="${e.id}">${esc(e.name)}${here.has(e.id) ? ' (already on this day)' : ''}</option>`).join('');
@@ -4169,6 +4278,7 @@ async function openAddExercise(day, onDone) {
     let ex;
     if (tab === 'lib') {
       ex = exercises.find((x) => x.id === q('#a-ex').value);
+      if (edge) ex = await edgeVersion(ex);
     } else {
       const name = q('#n-name').value.trim();
       if (!name) return alert('Give the exercise a name.');
@@ -4177,8 +4287,13 @@ async function openAddExercise(day, onDone) {
         name, kind: q('#n-kind').value, increment: num(q('#n-inc').value) || 5,
         weightLadder: ladder.length ? ladder : null, timed: q('#n-timed').checked,
       });
+      if (edge && !sameAnywhere(ex)) {
+        ex = { ...ex, name: `${name} (Edge)`, gym: 'edge' };
+        await put('exercises', ex);
+      }
     }
     const slot = await addSlot(day, ex, {
+      label: ex.name.replace(/ \(Edge\)$/, ''),
       sets, repMin: min, repMax: max, startWeight: num(q('#a-start').value),
       amrap: q('#a-amrap').checked, partials: q('#a-half').checked,
     });
@@ -4254,7 +4369,9 @@ function openEditSlot(slot, ex, onDone, siblings = []) {
       const schemeChanged = sets !== slot.sets || min !== slot.repMin || max !== slot.repMax || q('#e-amrap').checked !== !!slot.amrap;
       const stepChanged = nextEx.increment !== ex.increment || nextEx.timed !== isTimed(ex)
         || (nextEx.weightLadder || []).join() !== (ex.weightLadder || []).join();
-      if (schemeChanged || stepChanged) await refreshAfterPlanEdit([slot, ...siblings].map((x) => x.id));
+      // The step belongs to the exercise, so a new one reaches the other gym's days too.
+      const touched = stepChanged ? (await getAll('planSlots')).filter((x) => x.exerciseId === slot.exerciseId) : [slot, ...siblings];
+      if (schemeChanged || stepChanged) await refreshAfterPlanEdit(touched.map((x) => x.id));
       close();
       onDone();
     }
@@ -4338,7 +4455,7 @@ __m['js/screens/workout.js'] = (function () {
 // Workout tab: week overview with targets, the live session screen, and the finish summary.
 const { get, getAll, getAllByIndex, put, remove, getSetting, setSetting, dateStr, dayKey, weekStart, parseDate } = __m['js/db.js'];
 const { getDays, DAY_NAMES } = __m['js/seed.js'];
-const { loadPlan, loadHistory, weekTargets, ensureWeekTargets, refreshTargets, isBaselineWeek, saveTarget, getRule, targetText, syncWeightToSiblings, matchedTarget } = __m['js/targets.js'];
+const { loadPlan, loadHistory, weekTargets, ensureWeekTargets, refreshTargets, isBaselineWeek, saveTarget, getRule, targetText, syncWeightToSiblings, matchedTarget, refreshAfterPlanEdit } = __m['js/targets.js'];
 const { workingWeight, trainedWeight, stepWeight, nextTarget, findBests, isTimed } = __m['js/progression.js'];
 const fmtRep = (ex, n) => (isTimed(ex) ? `${n}s` : `${n}`);
 // A set logged with left and right shows both, like 8/7. The saved reps are the weaker side.
@@ -4346,6 +4463,7 @@ const fmtSetReps = (ex, s) => (s.repsL != null && s.repsR != null ? fmtRep(ex, `
 const { esc, fmtW, fmtDate, openSheet, CHECK, addDays } = __m['js/ui.js'];
 const { openAddExercise, removeSlot } = __m['js/plan.js'];
 const { openOrganize } = __m['js/organize.js'];
+const { currentGym, setGym, hasEdge, planDay, gymOf, atOther, slotCounts, gymButtons } = __m['js/gym.js'];
 const { openSkipSheet, undoSkip, miniSlots } = __m['js/skip.js'];
 const { safe } = __m['js/errlog.js'];
 
@@ -4380,7 +4498,7 @@ function daysOf(session) {
 function slotsFor(session, all) {
   if (session.mini) return session.miniSlotIds.map((id) => all.find((x) => x.id === id)).filter(Boolean);
   if (session.comboDays && session.comboSlotIds) return session.comboSlotIds.map((id) => all.find((x) => x.id === id)).filter(Boolean);
-  return all.filter((s) => s.day === session.day);
+  return all.filter((s) => s.day === planDay(session.day, gymOf(session)));
 }
 
 function comboTitle(session, dayList) {
@@ -4469,7 +4587,7 @@ async function applyCombo(extra, dayList, otherSessions) {
   const keyOrder = new Map(dayList.map((d, i) => [d.key, i]));
   const days = [S.session.day, ...extra.sort((a, b) => keyOrder.get(a) - keyOrder.get(b))];
   const locked = new Set(S.sets.filter((r) => r.completed).map((r) => r.slotId));
-  const next = buildComboSlots(days, all, locked);
+  const next = buildComboSlots(days.map((d) => planDay(d, gymOf(S.session))), all, locked);
   const keep = new Set(next.map((s) => s.id));
   const lost = [...locked].filter((id) => !keep.has(id)).map((id) => all.find((x) => x.id === id)).filter(Boolean);
   if (lost.length) {
@@ -4552,7 +4670,9 @@ async function renderList(el, dayList) {
 
   let goal = 0;
   // Seconds from timed holds are not reps, so they stay out of the rep goal.
-  const live = new Set(slots.filter((x) => !isTimed(exercises.get(x.exerciseId))).map((x) => x.id));
+  const counts = await slotCounts();
+  const gym = await currentGym();
+  const live = new Set(slots.filter((x) => counts(ws, x) && !isTimed(exercises.get(x.exerciseId))).map((x) => x.id));
   for (const t of targets.values()) if (live.has(t.slotId)) goal += t.totalRepGoal || 0;
 
   const banner = baseline
@@ -4562,10 +4682,14 @@ async function renderList(el, dayList) {
          <h2>${goal} rep goal</h2>
          <div class="muted small">Built from last week. Tap an exercise under Targets to change one.</div></div>`;
 
+  const gymCard = await hasEdge() ? `<div class="card"><h3>Where you lift</h3>${gymButtons(gym)}
+    <div class="muted small" style="margin-top:8px">Machines and cables at Edge Fitness keep their own weights and targets. Days you already lifted stay where they are.</div></div>` : '';
+
   const dayCards = dayList.map((info) => {
     const d = info.key;
-    const daySlots = slots.filter((s) => s.day === d);
     const sess = latest(sessions.filter((s) => daysOf(s).includes(d)));
+    const pd = planDay(d, sess && !(sess.skipped && !sess.mini) ? gymOf(sess) : gym);
+    const daySlots = slots.filter((s) => s.day === pd);
     const st = statusOf(sess, d);
     const wt = sess ? workoutTime(allSets.filter((r) => r.sessionId === sess.id)) : null;
     const rows = daySlots.map((s) => {
@@ -4588,10 +4712,10 @@ async function renderList(el, dayList) {
     }).join('');
     return `
       <div class="card">
-        <h3>${DAY_NAMES[d]}${d === today ? ', today' : ''}</h3>
+        <h3>${DAY_NAMES[pd]}${d === today ? ', today' : ''}</h3>
         <h2>${esc(info.title)}</h2>
         <div class="muted small">${esc(info.subtitle || '')}${st.text ? ', ' + st.text : ''}${wt && wt.mins ? `, ${fmtMins(wt.mins)}` : ''}</div>
-        ${daySlots.length > 1 ? `<button class="btn secondary" data-act="organize" data-day="${d}">Organize exercises</button>` : ''}
+        ${daySlots.length > 1 ? `<button class="btn secondary" data-act="organize" data-day="${pd}">Organize exercises</button>` : ''}
         <a class="btn ${d === today ? '' : 'secondary'}" href="#/workout/${sess ? sess.day : d}" style="text-decoration:none;text-align:center;line-height:52px">${st.label}</a>
         ${!sess ? `<a class="link" href="#/workout/${d}?combine" style="display:block;text-align:center;line-height:44px;text-decoration:none">Combine with another day</a>` : ''}
         ${opened.some((s) => daysOf(s).includes(d)) ? `<button class="link" data-act="resetday" data-day="${d}" style="display:block;margin:0 auto">Reset this day</button>` : ''}
@@ -4605,11 +4729,14 @@ async function renderList(el, dayList) {
   el.innerHTML = `
     <div class="header"><h1>Workout</h1><a class="helpbtn" href="#/help/workout" aria-label="Help">?</a></div>
     <p class="sub">Week of ${fmtDate(ws)}</p>
+    ${gymCard}
     ${banner}
     ${dayCards}
   `;
 
   el.onclick = async (e) => {
+    const gb = e.target.closest('[data-act="gym"]');
+    if (gb) { await setGym(gb.dataset.val); return renderList(el, dayList); }
     const ob = e.target.closest('[data-act="organize"]');
     if (ob) return openOrganize(ob.dataset.day, exercises, () => renderList(el, dayList));
     const rb = e.target.closest('[data-act="resetday"]');
@@ -4741,9 +4868,15 @@ async function openSession(el, day, dayList) {
   if (session && session.skipped && !session.mini && session.finishedAt) return renderSkipped(el, session, dayList);
   if (session && session.finishedAt) return renderSummary(el, session);
   if (session) day = session.day;
-  const slots = session ? slotsFor(session, all) : all.filter((s) => s.day === day);
+  const gym = await currentGym();
+  // Opened but nothing logged or typed yet: it follows the gym picked now.
+  if (session && !session.mini && gymOf(session) !== gym) {
+    const rows = await getAllByIndex('sets', 'sessionId', session.id);
+    if (!rows.some(touched)) await moveToGym(session, gym, all);
+  }
+  const slots = slotsFor(session || { day, gym }, all);
   if (!session) {
-    session = { date: today, day, weekStart: ws, startedAt: Date.now(), finishedAt: null, notes: '', exerciseNotes: {} };
+    session = { gym, date: today, day, weekStart: ws, startedAt: Date.now(), finishedAt: null, notes: '', exerciseNotes: {} };
     session.id = await put('sessions', session);
   } else if (session.date !== today && !session.skipped) {
     // Opened earlier just to look (for example Wednesday's card on Monday) and nothing logged yet:
@@ -4767,6 +4900,7 @@ async function openSession(el, day, dayList) {
     hist: await loadHistory(session.id),
     sets: await getAllByIndex('sets', 'sessionId', session.id),
     rule: await getRule(),
+    canSwitch: !session.mini && await hasEdge(),
     rest: await getSetting('restTimerSeconds', 90),
     restEnd: 0,
     dismissed: new Set(),
@@ -4778,6 +4912,39 @@ async function openSession(el, day, dayList) {
   await refreshUntouchedRows();
   await ensureSetRows();
   draw();
+}
+
+// Anything you put in yourself. Empty prefilled rows do not count.
+const touched = (r) => r.completed || r.reps != null || r.repsL != null || r.repsR != null || r.partials != null;
+
+// Moves a workout to the other gym's version of the same day, with the sets logged in it.
+// Returns the labels of logged exercises the other version does not have; then nothing is changed.
+async function moveToGym(session, gym, all) {
+  const byId = new Map(all.map((s) => [s.id, s]));
+  const rows = await getAllByIndex('sets', 'sessionId', session.id);
+  const keep = rows.filter(touched);
+  const lost = [...new Set(keep.filter((r) => !byId.has(atOther(r.slotId))).map((r) => (byId.get(r.slotId) || { label: 'an exercise you removed' }).label))];
+  if (lost.length) return lost;
+  for (const r of rows.filter((x) => !touched(x))) await remove('sets', r.id);
+  const left = new Set();
+  const notes = { ...(session.exerciseNotes || {}) };
+  for (const r of keep) {
+    const to = byId.get(atOther(r.slotId));
+    if (to.exerciseId !== r.exerciseId) {
+      left.add(r.exerciseId);
+      if (notes[r.exerciseId]) { notes[to.exerciseId] = notes[r.exerciseId]; delete notes[r.exerciseId]; }
+    }
+    await put('sets', { ...r, slotId: to.id, exerciseId: to.exerciseId });
+  }
+  session.gym = gym;
+  session.exerciseNotes = notes;
+  if (session.comboDays) {
+    session.comboSlotIds = buildComboSlots(session.comboDays.map((d) => planDay(d, gym)), all, new Set(keep.map((r) => atOther(r.slotId)))).map((s) => s.id);
+  }
+  await put('sessions', session);
+  // Other days this week may have taken a weight from these sets. Build those targets again without them.
+  if (left.size) await refreshAfterPlanEdit(all.filter((s) => left.has(s.exerciseId)).map((s) => s.id), session.weekStart);
+  return [];
 }
 
 function lastEntry(exerciseId) {
@@ -4873,6 +5040,7 @@ function draw() {
     <a class="back" href="#/workout">Workout</a>
     <div class="header"><h1>${S.session.mini ? 'Mini workout' : esc(plan.title)}</h1><button class="chip" data-act="rest-cycle">${restLabel()}</button></div>
     <p class="sub">${S.session.mini ? `Instead of ${esc(plan.title)}${S.session.skipReason ? ', skipped: ' + esc(S.session.skipReason) : ''}` : esc(plan.subtitle)}${S.baseline ? '. Baseline week, log what you lift.' : ''}</p>
+    ${S.canSwitch ? gymButtons(gymOf(S.session)) : ''}
     ${!S.session.mini && !S.session.comboDays && slots.length > 1 ? '<button class="btn secondary" data-act="organize">Organize exercises</button>' : ''}
     ${slots.length ? '' : '<div class="card"><h2>No exercises yet</h2><div class="muted">Add your first exercise below.</div></div>'}
     <div id="cards">${slots.map(cardHtml).join('')}</div>
@@ -5242,7 +5410,7 @@ async function toggleCheck(rowEl) {
 }
 
 // These read the sets, change them and save. They run one after the other, so quick taps never mix.
-const QUEUED = new Set(['check', 'moveup', 'swap', 'sides', 'addset', 'rmset', 'refreshtgt', 'refreshall', 'rmex']);
+const QUEUED = new Set(['check', 'moveup', 'swap', 'sides', 'addset', 'rmset', 'refreshtgt', 'refreshall', 'rmex', 'gym']);
 let acting = null;
 let lastTap = { key: '', at: 0 };
 
@@ -5374,6 +5542,19 @@ async function doAction(btn, act) {
   if (act === 'refreshtgt') return refreshSessionTargets([btn.dataset.slot]);
   if (act === 'refreshall') return refreshSessionTargets(S.slots.map((x) => x.id));
   if (act === 'combine') return openCombineSheet();
+  if (act === 'gym') {
+    const to = btn.dataset.val;
+    if (to === gymOf(S.session)) return;
+    const n = S.sets.filter(touched).length;
+    if (n && !confirm(`Move the ${n} ${n === 1 ? 'set' : 'sets'} you put in to ${to === 'edge' ? 'Edge Fitness' : 'your gym'}?`)) return;
+    const { el, day, session } = S;
+    const lost = await moveToGym(session, to, S.allSlots);
+    if (lost.length) return alert(`${lost.join(', ')} is not in the other gym's version of this day. Add it there or uncheck those sets first.`);
+    await setGym(to);
+    stopRest();
+    S = null;
+    return renderSession(el, day, await getDays());
+  }
   if (act === 'skipday') {
     const { el, day, dayInfo } = S;
     return openSkipSheet(day, dayInfo.title, async () => { stopRest(); S = null; renderSession(el, day, await getDays()); });
@@ -5390,19 +5571,21 @@ async function doAction(btn, act) {
     return draw();
   }
   if (act === 'organize') {
-    return openOrganize(S.day, S.exercises, async () => {
+    return openOrganize(planDay(S.day, gymOf(S.session)), S.exercises, async () => {
       S.slots = slotsFor(S.session, (await loadPlan()).slots);
       draw();
     });
   }
   if (act === 'addex') {
-    return openAddExercise(S.day, async () => {
+    const pd = planDay(S.day, gymOf(S.session));
+    return openAddExercise(pd, async () => {
       const plan = await loadPlan();
+      S.allSlots = plan.slots;
       S.exercises = plan.exercises;
       if (S.session.comboDays) {
         // New exercise goes on the main day's plan and into this combined workout.
         const have = new Set(S.session.comboSlotIds);
-        for (const x of plan.slots) if (x.day === S.day && !have.has(x.id)) S.session.comboSlotIds.push(x.id);
+        for (const x of plan.slots) if (x.day === pd && !have.has(x.id)) S.session.comboSlotIds.push(x.id);
         await put('sessions', S.session);
       }
       S.slots = slotsFor(S.session, plan.slots);
@@ -5564,6 +5747,7 @@ async function renderSkipped(el, session, dayList) {
     if (act === 'domini') {
       session.mini = true;
       session.miniSlotIds = mini.map((m) => m.slot.id);
+      session.gym = await currentGym();
       session.finishedAt = null;
       session.startedAt = Date.now();
       await put('sessions', session);
@@ -5682,7 +5866,7 @@ async function renderSummary(el, session) {
   el.innerHTML = `
     <a class="back" href="#/today">Today</a>
     <div class="header"><h1>${session.mini ? 'Mini workout done' : 'Workout done'}</h1></div>
-    <p class="sub">${session.mini ? `Instead of ${esc(dayInfo.title)}${session.skipReason ? ', skipped: ' + esc(session.skipReason) : ''}` : esc(dayInfo.title)}, ${fmtDate(session.date)}</p>
+    <p class="sub">${session.mini ? `Instead of ${esc(dayInfo.title)}${session.skipReason ? ', skipped: ' + esc(session.skipReason) : ''}` : esc(dayInfo.title)}${gymOf(session) === 'edge' ? ' at Edge Fitness' : ''}, ${fmtDate(session.date)}</p>
     <div class="card stats">
       <div><b>${totalReps}</b><span>reps</span></div>
       <div><b>${Math.round(volume).toLocaleString()}</b><span>lb volume</span></div>
@@ -6517,6 +6701,7 @@ const HELP = [
   ['workout', 'Workout', `
     <p>Tap a day to start. Each exercise shows a target weight and reps for this week. Log what you actually did, even if it is different.</p>
     <p>When you hit the top of the rep range, the app moves you up next time. Settings, When to move up, decides if the first set or every set has to hit it.</p>
+    <p>Lifting at another gym? Pick Edge Fitness above the exercises. Machines and cables there keep their own weights and targets. Dumbbells and bodyweight lifts share one history at both gyms.</p>
     <p>Missed a day? Use Combine with a missed day on Today, or Skip this day. A skip can still be a short mini workout.</p>`],
   ['food', 'Food', `
     <p>The rings show calories and protein for the day. Protein is the one to hit. Calories are a range.</p>
@@ -7133,6 +7318,7 @@ const { bodyProfile } = __m['js/body.js'];
 const { nextTarget } = __m['js/progression.js'];
 const { loadHistory, weekTargets, getRule } = __m['js/targets.js'];
 const { esc, fmtW, fmtDate, addDays, dayNum, openSheet, mean } = __m['js/ui.js'];
+const { isEdge, slotCounts } = __m['js/gym.js'];
 const { DAY_NAMES } = __m['js/seed.js'];
 const { photoUrl } = __m['js/photos.js'];
 
@@ -7206,7 +7392,7 @@ async function liftsHtml() {
 
   // Group by the day each exercise first appears on.
   const dayOf = new Map();
-  for (const s of slots.sort((a, b) => a.order - b.order)) if (!dayOf.has(s.exerciseId)) dayOf.set(s.exerciseId, s.day);
+  for (const s of slots.sort((a, b) => isEdge(a.day) - isEdge(b.day) || a.order - b.order)) if (!dayOf.has(s.exerciseId)) dayOf.set(s.exerciseId, s.day);
   pickData = { all, dayOf };
   const opts = pickOptions(all, dayOf);
 
@@ -7266,7 +7452,9 @@ async function weeklySummary(exercises, slots) {
   const thisReps = new Map();
   const goal = new Map();
   const next = new Map();
+  const counts = await slotCounts();
   for (const s of slots) {
+    if (!counts(ws, s)) continue;
     const t = targets.get(s.id);
     goal.set(s.exerciseId, (goal.get(s.exerciseId) || 0) + (t && t.totalRepGoal ? t.totalRepGoal : 0));
     const h = (hist.bySlot.get(s.id) || []).filter((x) => x.session.date && weekStart(parseDate(x.session.date)) === ws && !x.session.imported);
@@ -7386,6 +7574,7 @@ return { render };
 __m['js/screens/settings.js'] = (function () {
 const { isTimed } = __m['js/progression.js'];
 const { getAll, getAllByIndex, put, count, getSetting, setSetting, dateStr, STORE_NAMES } = __m['js/db.js'];
+const { currentGym, hasEdge, planDay, gymButtons } = __m['js/gym.js'];
 const { getDays, DAY_NAMES } = __m['js/seed.js'];
 const { rebaseline } = __m['js/autotargets.js'];
 const { GOALS, ACTIVITY, suggestTargets } = __m['js/goals.js'];
@@ -7436,6 +7625,7 @@ function weightLine(s, ex) {
 const num = (v) => { const x = parseFloat(String(v).replace(",", ".")); return x >= 0 ? x : null; };
 const n0 = (v) => Math.round(v || 0);
 
+let planGym = null; // which gym's plan is on screen. Starts on the one you lift at now.
 async function render(el) {
   const exercises = new Map((await getAll('exercises')).map((e) => [e.id, e]));
   const rule = await getSetting('moveUpRule', 'first');
@@ -7458,10 +7648,12 @@ async function render(el) {
   const startScreen = await getSetting('startScreen', 'goal');
   const hasPlan = !!(await getSetting('goalPlan', null));
 
+  const edgeOn = await hasEdge();
+  const shownGym = edgeOn ? planGym || await currentGym() : 'home';
   let planHtml = '';
   const slotsAll = [];
   for (const info of dayList) {
-    const day = info.key;
+    const day = planDay(info.key, shownGym);
     const slots = (await getAllByIndex('planSlots', 'day', day)).sort((a, b) => a.order - b.order);
     slotsAll.push(...slots);
     const rows = slots.map((s) => {
@@ -7485,7 +7677,7 @@ async function render(el) {
         <div class="muted small" style="margin-bottom:6px">${esc(info.subtitle || '')}</div>
         ${rows}
         <button class="btn secondary" data-act="add" data-day="${day}">Add exercise</button>
-        <button class="link" data-act="renameday" data-day="${day}">Rename this day</button>
+        <button class="link" data-act="renameday" data-day="${info.key}">Rename this day</button>
       </div>`;
   }
 
@@ -7668,6 +7860,7 @@ async function render(el) {
     </div>
 
     <p class="sub" style="margin-top:16px">Your plan. Tap an exercise to edit it, reorder it or remove it. Add anything new at the bottom of each day.</p>
+    ${edgeOn ? `<div style="margin-bottom:12px">${gymButtons(shownGym)}</div>` : ''}
     ${planHtml}
 
     <div class="card">
@@ -7731,6 +7924,7 @@ async function render(el) {
       return openEditSlot(slot, exercises.get(slot.exerciseId), again, sibs);
     }
     if (act === 'add') return openAddExercise(btn.dataset.day, again);
+    if (act === 'gym') { planGym = btn.dataset.val; return again(); }
     if (act === 'renameday') return renameDay(dayList, btn.dataset.day, again);
     if (act === 'targets') return editTargets(target, again);
     if (act === 'export') { await exportJsonFile(); return again(); }
@@ -8238,6 +8432,7 @@ async function boot() {
     // Split first, or 30 and 60 on two machines would look like jumps on one.
     await dropDoubleTargets();
     const newSteps = [...await splitCrunch(), ...await fixSteps()];
+    await __m['js/gym.js'].addEdgeDays();
     await ensureWeekTargets();
     if (newSteps.length) await refreshAfterPlanEdit(newSteps);
     await GP.ensureGoalPlan();

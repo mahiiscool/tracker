@@ -225,6 +225,7 @@ textarea.note { width: 100%; padding: 10px 12px; margin-top: 4px; min-height: 64
 .segs { display: flex; gap: 6px; flex-wrap: wrap; }
 .seg { flex: 1; min-height: 44px; border-radius: 12px; border: 1px solid var(--border); background: var(--raised); color: var(--muted); font-weight: 600; font-family: inherit; font-size: calc(14px * var(--fs)); padding: 0 10px; }
 .seg.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.gympick { margin: 10px 0; }
 
 /* Summary */
 .stats { display: flex; justify-content: space-around; text-align: center; }
