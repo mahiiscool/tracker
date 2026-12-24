@@ -532,6 +532,35 @@ async function edgeVersion(ex) {
   await put('exercises', copy);
   return copy;
 }
+// An Edge machine that was made at Edge, now used at your gym.
+async function homeVersion(ex) {
+  if (ex.gym !== 'edge') return ex;
+  const id = otherExercise(ex, 'home');
+  const have = (await getAll('exercises')).find((e) => e.id === id);
+  if (have) return have;
+  const copy = { ...ex, id, name: ex.name.replace(/ \(Edge\)$/, ''), weightLadder: null, seat: '' };
+  delete copy.gym;
+  await put('exercises', copy);
+  return copy;
+}
+// Id of the exercise that stands for this one at the other gym.
+function otherExercise(ex, gym) {
+  if (gym === 'edge') return ex.gym === 'edge' || sameAnywhere(ex) ? ex.id : ex.id + TAG;
+  return ex.gym !== 'edge' ? ex.id : isEdge(ex.id) ? ex.id.slice(0, -TAG.length) : `${ex.id}_home`;
+}
+// Adds a plan exercise to the other gym's version of its day.
+async function copySlot(slot, ex, gym) {
+  const to = gym === 'edge' ? await edgeVersion(ex) : await homeVersion(ex);
+  const day = planDay(slot.day, gym);
+  const slots = await getAll('planSlots');
+  const ids = new Set(slots.map((x) => x.id));
+  let id = `${day}_${to.id}`;
+  for (let n = 2; ids.has(id); n++) id = `${day}_${to.id}_${n}`;
+  const order = Math.max(-1, ...slots.filter((x) => x.day === day).map((x) => x.order)) + 1;
+  const copy = { ...slot, id, day, order, exerciseId: to.id, startWeight: to.id === ex.id ? slot.startWeight : null };
+  await put('planSlots', copy);
+  return copy;
+}
 
 // Copies the plan into Edge days. Runs once. Only for Mahi's plan: a friend's setup has no seeded exercises.
 async function addEdgeDays() {
@@ -573,7 +602,7 @@ async function slotCounts() {
 const gymButtons = (cur) => `<div class="segs gympick">${GYMS.map((g) =>
   `<button class="seg ${g.id === cur ? 'on' : ''}" data-act="gym" data-val="${g.id}" aria-pressed="${g.id === cur}">${g.label}</button>`).join('')}</div>`;
 
-return { isEdge, baseDay, planDay, gymOf, atOther, hasEdge, currentGym, setGym, sameAnywhere, edgeVersion, addEdgeDays, slotCounts, gymButtons };
+return { isEdge, baseDay, planDay, gymOf, atOther, hasEdge, currentGym, setGym, sameAnywhere, edgeVersion, otherExercise, copySlot, addEdgeDays, slotCounts, gymButtons };
 })();
 
 /* ===== js/progression.js ===== */
@@ -1360,7 +1389,7 @@ async function buildWeekTargets(ws) {
       // so a range you changed (12 to 20 down to 12 to 15) is not stuck on an old target.
       t = progress(newest);
       if (!t.note) t.note = 'Carried forward';
-    } else if (earlier) {
+    } else if (earlier && (earlier.overridden || earlier.targetWeight != null)) {
       // A target you typed by hand, or one with no lifts behind it: carry it forward unchanged.
       t = { targetWeight: earlier.targetWeight, targetReps: earlier.targetReps, totalRepGoal: earlier.totalRepGoal, suggestion: null, note: 'Carried forward' };
     } else {
@@ -4366,7 +4395,7 @@ function openEditSlot(slot, ex, onDone, siblings = []) {
       }
       const nextEx = { ...ex, seat: q('#e-seat').value.trim(), timed: q('#e-timed').checked, sides: q('#e-sides').checked, increment: num(q('#e-inc').value) || ex.increment, weightLadder: ladder.length ? ladder : null };
       await put('exercises', nextEx);
-      const schemeChanged = sets !== slot.sets || min !== slot.repMin || max !== slot.repMax || q('#e-amrap').checked !== !!slot.amrap;
+      const schemeChanged = num(q('#e-start').value) !== (slot.startWeight ?? null) || sets !== slot.sets || min !== slot.repMin || max !== slot.repMax || q('#e-amrap').checked !== !!slot.amrap;
       const stepChanged = nextEx.increment !== ex.increment || nextEx.timed !== isTimed(ex)
         || (nextEx.weightLadder || []).join() !== (ex.weightLadder || []).join();
       // The step belongs to the exercise, so a new one reaches the other gym's days too.
@@ -4453,7 +4482,7 @@ return { groupOf, organized, openOrganize };
 })();
 __m['js/screens/workout.js'] = (function () {
 // Workout tab: week overview with targets, the live session screen, and the finish summary.
-const { get, getAll, getAllByIndex, put, remove, getSetting, setSetting, dateStr, dayKey, weekStart, parseDate } = __m['js/db.js'];
+const { get, getAll, getAllByIndex, put, putMany, remove, getSetting, setSetting, dateStr, dayKey, weekStart, parseDate } = __m['js/db.js'];
 const { getDays, DAY_NAMES } = __m['js/seed.js'];
 const { loadPlan, loadHistory, weekTargets, ensureWeekTargets, refreshTargets, isBaselineWeek, saveTarget, getRule, targetText, syncWeightToSiblings, matchedTarget, refreshAfterPlanEdit } = __m['js/targets.js'];
 const { workingWeight, trainedWeight, stepWeight, nextTarget, findBests, isTimed } = __m['js/progression.js'];
@@ -4463,7 +4492,7 @@ const fmtSetReps = (ex, s) => (s.repsL != null && s.repsR != null ? fmtRep(ex, `
 const { esc, fmtW, fmtDate, openSheet, CHECK, addDays } = __m['js/ui.js'];
 const { openAddExercise, removeSlot } = __m['js/plan.js'];
 const { openOrganize } = __m['js/organize.js'];
-const { currentGym, setGym, hasEdge, planDay, gymOf, atOther, slotCounts, gymButtons } = __m['js/gym.js'];
+const { currentGym, setGym, hasEdge, planDay, gymOf, otherExercise, copySlot, slotCounts, gymButtons } = __m['js/gym.js'];
 const { openSkipSheet, undoSkip, miniSlots } = __m['js/skip.js'];
 const { safe } = __m['js/errlog.js'];
 
@@ -4872,7 +4901,7 @@ async function openSession(el, day, dayList) {
   // Opened but nothing logged or typed yet: it follows the gym picked now.
   if (session && !session.mini && gymOf(session) !== gym) {
     const rows = await getAllByIndex('sets', 'sessionId', session.id);
-    if (!rows.some(touched)) await moveToGym(session, gym, all);
+    if (!rows.some(touched)) await moveToGym(session, gym, rows);
   }
   const slots = slotsFor(session || { day, gym }, all);
   if (!session) {
@@ -4915,36 +4944,59 @@ async function openSession(el, day, dayList) {
 }
 
 // Anything you put in yourself. Empty prefilled rows do not count.
-const touched = (r) => r.completed || r.reps != null || r.repsL != null || r.repsR != null || r.partials != null;
+const touched = (r) => r.completed || r.weightTyped || r.reps != null || r.repsL != null || r.repsR != null || r.partials != null;
 
-// Moves a workout to the other gym's version of the same day, with the sets logged in it.
-// Returns the labels of logged exercises the other version does not have; then nothing is changed.
-async function moveToGym(session, gym, all) {
-  const byId = new Map(all.map((s) => [s.id, s]));
-  const rows = await getAllByIndex('sets', 'sessionId', session.id);
+// The same exercise on the other gym's version of its day. Matched by exercise, because an exercise that was
+// added or put back later has its own slot id. Returns null when that day does not have it.
+function twinSlot(slot, gym, all, exercises) {
+  const ex = exercises.get(slot.exerciseId);
+  const want = new Set([slot.exerciseId, ex ? otherExercise(ex, gym) : null]);
+  const same = (x) => all.filter((y) => y.day === x.day && y.exerciseId === x.exerciseId);
+  const there = all.filter((x) => x.day === planDay(slot.day, gym) && want.has(x.exerciseId));
+  return there[same(slot).findIndex((x) => x.id === slot.id)] || there[there.length - 1] || null;
+}
+
+// Moves a workout to the other gym's version of the same day, with everything you put in it.
+// rows are the workout's sets. They are changed in place, so a number still being saved lands in the right spot.
+// An exercise only one gym has is added to the other gym's day when it has sets in it.
+async function moveToGym(session, gym, rows) {
+  const { exercises, slots } = await loadPlan();
+  const all = [...slots];
   const keep = rows.filter(touched);
-  const lost = [...new Set(keep.filter((r) => !byId.has(atOther(r.slotId))).map((r) => (byId.get(r.slotId) || { label: 'an exercise you removed' }).label))];
-  if (lost.length) return lost;
+  const to = new Map();
+  for (const id of new Set(keep.map((r) => r.slotId))) {
+    const from = all.find((x) => x.id === id);
+    if (!from || !exercises.has(from.exerciseId)) continue; // taken out of the plan since: the sets stay as they are
+    let twin = twinSlot(from, gym, all, exercises);
+    if (!twin) {
+      twin = await copySlot(from, exercises.get(from.exerciseId), gym);
+      all.push(twin);
+    }
+    to.set(id, twin);
+  }
   for (const r of rows.filter((x) => !touched(x))) await remove('sets', r.id);
   const left = new Set();
   const notes = { ...(session.exerciseNotes || {}) };
   for (const r of keep) {
-    const to = byId.get(atOther(r.slotId));
-    if (to.exerciseId !== r.exerciseId) {
+    const slot = to.get(r.slotId);
+    if (!slot) continue;
+    if (slot.exerciseId !== r.exerciseId) {
       left.add(r.exerciseId);
-      if (notes[r.exerciseId]) { notes[to.exerciseId] = notes[r.exerciseId]; delete notes[r.exerciseId]; }
+      if (notes[r.exerciseId]) { notes[slot.exerciseId] = notes[r.exerciseId]; delete notes[r.exerciseId]; }
     }
-    await put('sets', { ...r, slotId: to.id, exerciseId: to.exerciseId });
+    r.slotId = slot.id;
+    r.exerciseId = slot.exerciseId;
   }
+  await putMany('sets', keep);
   session.gym = gym;
   session.exerciseNotes = notes;
   if (session.comboDays) {
-    session.comboSlotIds = buildComboSlots(session.comboDays.map((d) => planDay(d, gym)), all, new Set(keep.map((r) => atOther(r.slotId)))).map((s) => s.id);
+    session.comboSlotIds = buildComboSlots(session.comboDays.map((d) => planDay(d, gym)), all, new Set(keep.map((r) => r.slotId))).map((x) => x.id);
   }
   await put('sessions', session);
+  await ensureWeekTargets(session.weekStart);
   // Other days this week may have taken a weight from these sets. Build those targets again without them.
-  if (left.size) await refreshAfterPlanEdit(all.filter((s) => left.has(s.exerciseId)).map((s) => s.id), session.weekStart);
-  return [];
+  if (left.size) await refreshAfterPlanEdit(all.filter((x) => left.has(x.exerciseId)).map((x) => x.id), session.weekStart);
 }
 
 function lastEntry(exerciseId) {
@@ -5275,7 +5327,7 @@ function flash(input) {
 
 // Saves a typed value straight away (every keystroke), so closing the app never loses it.
 async function saveField(e, refresh) {
-  if (!S) return;
+  if (!S || S.moving) return;
   const noteEl = e.target.closest('[data-note]');
   if (noteEl) {
     S.session.exerciseNotes[noteEl.dataset.note] = noteEl.value.trim();
@@ -5416,7 +5468,7 @@ let lastTap = { key: '', at: 0 };
 
 async function onClick(e) {
   const btn = e.target.closest('[data-act]');
-  if (!btn || !S) return;
+  if (!btn || !S || S.moving) return;
   const act = btn.dataset.act;
   if (act === 'check' || act === 'sides') {
     // A double tap would turn it on and straight off again.
@@ -5427,7 +5479,7 @@ async function onClick(e) {
   }
   const mine = S;
   const run = async () => {
-    if (S !== mine) return; // finished or left in the meantime
+    if (S !== mine || S.moving) return; // finished or left in the meantime
     // The exercise or set may be gone by the time a second tap gets its turn.
     if (btn.dataset.slot && !S.slots.some((x) => x.id === btn.dataset.slot)) return;
     const setEl = btn.closest('.setrow');
@@ -5547,10 +5599,14 @@ async function doAction(btn, act) {
     if (to === gymOf(S.session)) return;
     const n = S.sets.filter(touched).length;
     if (n && !confirm(`Move the ${n} ${n === 1 ? 'set' : 'sets'} you put in to ${to === 'edge' ? 'Edge Fitness' : 'your gym'}?`)) return;
-    const { el, day, session } = S;
-    const lost = await moveToGym(session, to, S.allSlots);
-    if (lost.length) return alert(`${lost.join(', ')} is not in the other gym's version of this day. Add it there or uncheck those sets first.`);
-    await setGym(to);
+    const { el, day, session, sets } = S;
+    S.moving = true; // taps and typing wait for the redraw, so nothing is saved to the gym you just left
+    try {
+      await moveToGym(session, to, sets);
+      // Fixing the gym of an older workout says nothing about where you are today.
+      if (!n || session.date === dateStr()) await setGym(to);
+    } catch (err) { if (S) S.moving = false; throw err; }
+    if (!S || S.session !== session) return; // left the screen while it moved
     stopRest();
     S = null;
     return renderSession(el, day, await getDays());
@@ -6805,6 +6861,7 @@ const MB = __m['js/meals.js'];
 const { safe } = __m['js/errlog.js'];
 
 let viewDate = null; // lets you log for another day when you forgot
+let waterQueue = Promise.resolve();
 let viewBase = null; // the real "today" when viewDate was set, so a new day resets the view
 
 const n0 = (v) => Math.round(v || 0);
@@ -7016,7 +7073,12 @@ async function render(el, arg) {
 
     if (act === 'prev') { viewDate = addDays(date, -1); return render(el); }
     if (act === 'next') { viewDate = addDays(date, 1); return render(el); }
-    if (act === 'water') { await setSetting(`water:${date}`, Math.max(0, water + Number(btn.dataset.d))); return render(el); }
+    if (act === 'water') {
+      // Counted from the saved number, one tap at a time, so quick taps all count.
+      waterQueue = waterQueue.then(async () => setSetting(`water:${date}`, Math.max(0, (await getSetting(`water:${date}`, 0)) + Number(btn.dataset.d)))).catch(() => {});
+      await waterQueue;
+      return render(el);
+    }
     if (act === 'quick') {
       const q = (id) => el.querySelector(id);
       const kcal = num(q('#q-kcal').value);
@@ -7037,6 +7099,8 @@ async function render(el, arg) {
       const p = presets.find((x) => x.id === Number(btn.dataset.id));
       // Blank numbers (the starting presets have no protein yet) get filled in once, on first use.
       if (p.kcal == null || p.protein == null) return editPreset(p, () => render(el), true);
+      if (btn.disabled) return; // a double tap logs once
+      btn.disabled = true;
       await log({ ...p, presetId: p.id });
       return render(el);
     }
@@ -7048,6 +7112,8 @@ async function render(el, arg) {
       const m = meals.find((x) => x.id === Number(btn.dataset.id));
       if (!m) return render(el);
       if (act === 'meal') return MB.openBuilder({ meal: m, date });
+      if (btn.disabled) return; // a double tap logs once
+      btn.disabled = true;
       const items = JSON.parse(JSON.stringify(m.items || []));
       await MB.refreshItems(items);
       const t = MB.sumItems(items);

@@ -2,6 +2,19 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v56",
+      "date": "2026-12-23",
+      "title": "Edge Fitness fixes",
+      "items": [
+        { "type": "fix", "text": "If you typed a number and quickly switched gyms, that set could stay on the wrong gym. It now moves with the rest of the workout." },
+        { "type": "fix", "text": "A workout could not be moved to the other gym when it had an exercise only one gym had. That exercise is now added to the other gym's day and its sets move too." },
+        { "type": "fix", "text": "Switching gyms threw away weights you typed before adding reps. They now stay." },
+        { "type": "fix", "text": "Moving an older workout to the other gym also changed where the app thinks you lift today. It now leaves that alone." },
+        { "type": "fix", "text": "A starting weight you set for a machine you have not used yet did not show up as its target. Now it does." },
+        { "type": "fix", "text": "A quick double tap on a food preset or on Add for a saved meal could log it twice. It now logs once. Quick taps on the water counter now all count." }
+      ]
+    },
+    {
       "version": "v55",
       "date": "2026-12-23",
       "title": "Edge Fitness days",

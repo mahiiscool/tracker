@@ -923,6 +923,78 @@ async def t_edge_gym(app):
     check(await pg.locator('optgroup[label="Wednesday at Edge Fitness"]').count() == 1, 'Progress lists the Edge lifts on their own')
     await app.close('edge gym')
 
+async def t_edge_moves(app):
+    # Moving a workout between gyms: exercises added later, numbers typed a moment ago, and old workouts.
+    pg = await app.open(when=WEDNESDAY, hash='#/privacy')
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}]))
+    s = await _slots(pg)
+    new = {'id': 'hack_ab12', 'name': 'Hack squat machine', 'kind': 'weighted', 'increment': 10, 'weightLadder': None, 'notes': '', 'custom': True, 'timed': False}
+    await pg.evaluate(db_put('exercises', [new]))
+    await pg.evaluate(db_put('planSlots', [{**s['wed_cableCurl'], 'id': 'wed_hack_ab12', 'exerciseId': 'hack_ab12', 'label': 'Hack squat machine', 'order': 60}]))
+    dialogs = []
+    pg.on('dialog', lambda d: (dialogs.append(d.message), asyncio.ensure_future(d.accept())))
+    await app.go('#/workout/wed')
+    card = pg.locator('.card.ex[data-slot="wed_hack_ab12"]')
+    await card.locator('[data-f="weight"]').first.fill('120'); await card.locator('[data-f="reps"]').first.fill('9')
+    await pg.locator('.card.ex[data-slot="wed_reverseCurl"] [data-f="weight"]').first.fill('35')
+    # Still in the box when the gym button is tapped.
+    await pg.evaluate("""() => { const c = document.querySelector('.card.ex[data-slot="wed_cableCurl"]');
+      const w = c.querySelector('[data-f="weight"]'), r = c.querySelector('[data-f="reps"]');
+      w.value = '44'; w.dispatchEvent(new Event('input', { bubbles: true }));
+      r.value = '11'; r.dispatchEvent(new Event('input', { bubbles: true })); r.dispatchEvent(new Event('change', { bubbles: true }));
+      document.querySelector('[data-act="gym"][data-val="edge"]').click(); }""")
+    await pg.wait_for_timeout(900)
+    db = await pg.evaluate(DB_DUMP)
+    ses = [x for x in db['sessions'] if x['date'] == '2026-12-02'][0]
+    mine = [r for r in db['sets'] if r['sessionId'] == ses['id']]
+    got = sorted((r['exerciseId'], r['weight'], r['reps']) for r in mine if r['reps'])
+    check(ses.get('gym') == 'edge' and got == [('cableCurl@edge', 44, 11), ('hack_ab12@edge', 120, 9)], f'typed sets move, also for an exercise only one gym had {got} {dialogs}')
+    byslot = {x['id']: x for x in db['planSlots']}
+    check(any(r['slotId'] == 'wed_reverseCurl@edge' and r['weight'] == 35 for r in mine), 'a weight typed without reps moves too')
+    check(all('@edge' in byslot[r['slotId']]['day'] for r in mine), 'no set is left on the other gym')
+    # And back again: the exercise is not added a second time.
+    await pg.click('[data-act="gym"][data-val="home"]'); await pg.wait_for_timeout(900)
+    db = await pg.evaluate(DB_DUMP)
+    got = sorted((r['slotId'], r['reps']) for r in db['sets'] if r['sessionId'] == ses['id'] and r['reps'])
+    check(got == [('wed_cableCurl', 11), ('wed_hack_ab12', 9)], f'moving back lands on the first ones {got}')
+    check(len([x for x in db['planSlots'] if x['label'] == 'Hack squat machine']) == 2, 'one of it per gym')
+    await app.close('edge moves')
+
+async def t_edge_old_workout(app):
+    # Fixing which gym Monday was at must not change where today's workout is.
+    pg = await app.open(when=WEDNESDAY, hash='#/privacy')
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}]))
+    await pg.evaluate(db_put('sessions', [_session(9760, '2026-11-30', 'mon', '2026-11-30')]))
+    await pg.evaluate(db_put('sets', _sets(9760, 'mon_legPress', 'legPress', 200, [10, 9, 8], 9760)))
+    pg.on('dialog', lambda d: asyncio.ensure_future(d.accept()))
+    await app.go('#/workout/mon')
+    await pg.click('[data-act="reopen"]'); await pg.wait_for_timeout(600)
+    await pg.click('[data-act="gym"][data-val="edge"]'); await pg.wait_for_timeout(800)
+    db = await pg.evaluate(DB_DUMP)
+    st = {x['key']: x['value'] for x in db['settings']}
+    check(st.get('gym', 'home') == 'home', 'moving an older workout leaves the gym you are at now')
+    check([r['exerciseId'] for r in db['sets'] if r['sessionId'] == 9760 and r['completed']] == ['legPress@edge'] * 3, 'and its sets moved')
+    # A starting weight typed for a machine you have not used yet shows up as the target.
+    await app.go('#/settings')
+    await pg.click('[data-act="gym"][data-val="edge"]'); await pg.wait_for_timeout(300)
+    await pg.locator('[data-act="edit"][data-slot="wed_seatedCableRow@edge"]').click(); await pg.wait_for_timeout(200)
+    await pg.fill('#e-start', '65'); await pg.click('.sheet [data-act="save"]'); await pg.wait_for_timeout(500)
+    tg = {r['slotId']: r for r in (await pg.evaluate(DB_DUMP))['weeklyTargets'] if r['weekStart'] == '2026-11-30'}
+    check(tg['wed_seatedCableRow@edge']['targetWeight'] == 65, 'a new starting weight becomes the target')
+    await app.close('edge old workout')
+
+async def t_food_quick_taps(app):
+    pg = await app.open(hash='#/privacy')
+    await pg.evaluate(db_put('settings', [{'key': 'waterOn', 'value': True}]))
+    await pg.evaluate(db_put('foodPresets', [{'id': 77, 'name': 'Shake', 'kcal': 300, 'protein': 30, 'carbs': 20, 'fat': 5, 'sortOrder': 9}]))
+    await app.go('#/food')
+    await pg.evaluate("const b=document.querySelector('[data-act=\"preset\"][data-id=\"77\"]');b.click();b.click()"); await pg.wait_for_timeout(500)
+    db = await pg.evaluate(DB_DUMP)
+    check(len(db['foodEntries']) == 1, 'a double tap on a preset logs it once')
+    await pg.evaluate("const b=document.querySelector('[data-act=\"water\"][data-d=\"1\"]');b.click();b.click();b.click()"); await pg.wait_for_timeout(500)
+    check('3 glasses' in await pg.inner_text('body'), 'three quick taps on water count three')
+    await app.close('food quick taps')
+
 async def t_reopen_twice_and_heavier(app):
     pg = await app.open(when=WEDNESDAY, hash='#/privacy')
     await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}]))
@@ -953,7 +1025,7 @@ async def t_target_same_other_days(app):
 
 TESTS = [t_quick_taps, t_reopen_twice_and_heavier, t_target_same_other_days, t_workout_time, t_move_up_mid_workout, t_real_data, t_skipped_set_no_stall, t_fits_the_phone, t_other_day_reps, t_finish_sync, t_opened_early, t_set_numbers, t_plan_edit, t_goal_numbers, t_rep_goal_no_seconds,
          t_food_polish, t_slow_network, t_sides_old_sets, t_sides_button, t_sides, t_same_machine, t_check_updates, t_targets, t_scorecard_unfinished, t_seat, t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
-         t_report_midweek, t_broken_card_isolated, t_backup_roundtrip, t_edge_gym]
+         t_report_midweek, t_broken_card_isolated, t_backup_roundtrip, t_edge_gym, t_edge_moves, t_edge_old_workout, t_food_quick_taps]
 
 async def main():
     srv, url = serve()
