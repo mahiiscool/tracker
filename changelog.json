@@ -2,6 +2,22 @@
   "about": "Newest first. Every update adds one entry at the top with the same version as sw.js. type is new, fix or change. Plain words, no dashes.",
   "entries": [
     {
+      "version": "v57",
+      "date": "2026-12-25",
+      "title": "Bug hunt fixes",
+      "items": [
+        { "type": "fix", "text": "If you left a workout open on the screen and came back on another day, your sets were saved under the day you last looked at it, even in the wrong week. They now count for the day you lift." },
+        { "type": "fix", "text": "When you did a workout early, like Friday's on Thursday, Today still said Start workout and let you skip it. It now shows as done." },
+        { "type": "fix", "text": "Erasing a day left its weights in the targets of your other days. Those targets now go back to what you really lifted." },
+        { "type": "fix", "text": "Reopening an older day to fix a typo and tapping Finish could put its older weight on a later day. The newest weight now stays." },
+        { "type": "fix", "text": "The +15s button froze at 0:15 when the rest had already run out. It now counts down." },
+        { "type": "fix", "text": "An exercise you made at Edge Fitness turned into a second copy when you moved the workout to your gym and back. It now stays one exercise." },
+        { "type": "fix", "text": "If you picked two days to combine, logged nothing and then skipped, both days were marked skipped. Now only the day you skip is." },
+        { "type": "fix", "text": "Saved meals showed old calories after you edited a food in them. The list now matches what Add logs." },
+        { "type": "fix", "text": "A double tap on a check in button could save the calorie change twice. It now saves once." }
+      ]
+    },
+    {
       "version": "v56",
       "date": "2026-12-23",
       "title": "Edge Fitness fixes",

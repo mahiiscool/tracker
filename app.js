@@ -505,7 +505,8 @@ const isEdge = (id) => String(id || '').endsWith(TAG);
 const baseDay = (day) => (isEdge(day) ? day.slice(0, -TAG.length) : day);
 const planDay = (day, gym) => (gym === 'edge' ? baseDay(day) + TAG : baseDay(day));
 const gymOf = (session) => (session && session.gym === 'edge' ? 'edge' : 'home');
-const atOther = (id) => (isEdge(id) ? id.slice(0, -TAG.length) : id + TAG);
+// Same machine at the other gym. One made at Edge first has "_home" on its copy here, so the way back is without it.
+const atOther = (id) => (isEdge(id) ? id.slice(0, -TAG.length) : id.endsWith('_home') ? id.slice(0, -5) : id + TAG);
 
 async function hasEdge() { return getSetting('edgeV1', false); }
 async function currentGym() { return (await hasEdge()) && (await getSetting('gym', 'home')) === 'edge' ? 'edge' : 'home'; }
@@ -526,7 +527,7 @@ function edgeCopy(ex) {
 }
 async function edgeVersion(ex) {
   if (ex.gym === 'edge' || sameAnywhere(ex)) return ex;
-  const have = (await getAll('exercises')).find((e) => e.id === ex.id + TAG);
+  const have = (await getAll('exercises')).find((e) => e.id === atOther(ex.id));
   if (have) return have;
   const copy = edgeCopy(ex);
   await put('exercises', copy);
@@ -545,7 +546,7 @@ async function homeVersion(ex) {
 }
 // Id of the exercise that stands for this one at the other gym.
 function otherExercise(ex, gym) {
-  if (gym === 'edge') return ex.gym === 'edge' || sameAnywhere(ex) ? ex.id : ex.id + TAG;
+  if (gym === 'edge') return ex.gym === 'edge' || sameAnywhere(ex) ? ex.id : atOther(ex.id);
   return ex.gym !== 'edge' ? ex.id : isEdge(ex.id) ? ex.id.slice(0, -TAG.length) : `${ex.id}_home`;
 }
 // Adds a plan exercise to the other gym's version of its day.
@@ -1440,6 +1441,20 @@ async function syncWeightToSiblings(ex, sets, ws, fromSlot) {
   }
 }
 
+// Sets were taken out of this week. Targets that had copied a weight from them are built again,
+// then follow the newest lift of that exercise still in the week, if there is one.
+async function settleTargets(exerciseIds, ws) {
+  const { exercises, slots } = await loadPlan();
+  await refreshAfterPlanEdit(slots.filter((s) => exerciseIds.has(s.exerciseId)).map((s) => s.id), ws);
+  const { byExercise } = await loadHistory();
+  for (const id of exerciseIds) {
+    const left = (byExercise.get(id) || []).filter((h) => !h.session.imported && h.session.date && weekStart(parseDate(h.session.date)) === ws);
+    const newest = left[left.length - 1];
+    const from = newest && slots.find((s) => s.id === newest.sets[0].slotId);
+    if (from && exercises.has(id)) await syncWeightToSiblings(exercises.get(id), newest.sets, ws, from);
+  }
+}
+
 // After the sets, reps or step size change in the plan, this week's targets follow.
 // Hand edits and days already lifted this week stay as they are.
 async function refreshAfterPlanEdit(slotIds, ws = weekStart()) {
@@ -1505,7 +1520,7 @@ async function rebuildTargets(ws, slotIds) {
   return true;
 }
 
-return { loadPlan, loadHistory, weekTargets, isBaselineWeek, getRule, ensureWeekTargets, dropDoubleTargets, refreshTargets, siblingSlots, syncWeightToSiblings, matchedTarget, refreshAfterPlanEdit, saveTarget, targetText };
+return { loadPlan, loadHistory, weekTargets, isBaselineWeek, getRule, ensureWeekTargets, dropDoubleTargets, refreshTargets, siblingSlots, syncWeightToSiblings, matchedTarget, refreshAfterPlanEdit, settleTargets, saveTarget, targetText };
 })();
 
 /* ===== js/stats.js ===== */
@@ -3859,6 +3874,9 @@ async function recordSkip(day, reason, note, mini) {
     skipped: true, skipReason: reason, skipNote: note || '',
     mini: !!mini, miniSlotIds: slots, gym: await currentGym(),
   };
+  // Skipping one day never skips the days it was going to be combined with.
+  delete session.comboDays;
+  delete session.comboSlotIds;
   session.id = await put('sessions', session);
   // A mini workout is real data, so it counts as the baseline week. A plain skip does not.
   if (mini && !(await getSetting('baselineWeek', null))) await setSetting('baselineWeek', ws);
@@ -4004,7 +4022,7 @@ async function render(el) {
   const info = dmap.get(key);
   if (info) {
     const sessions = (await getAll('sessions')).filter((s) =>
-      !s.imported && (s.day === key || (s.comboDays || []).includes(key)) && (s.date === today || (!s.finishedAt && s.weekStart === ws)));
+      !s.imported && (s.day === key || (s.comboDays || []).includes(key)) && (s.date === today || s.weekStart === ws)); // done on another day this week still counts
     let sess = sessions.sort((a, b) => a.id - b.id).pop();
     // A workout that was only opened, with nothing logged, has not really started.
     if (sess && !sess.skipped && !sess.finishedAt) {
@@ -4015,7 +4033,7 @@ async function render(el) {
     const skippedOnly = sess && sess.skipped && !sess.mini;
     const gymNote = sess && !skippedOnly && gymOf(sess) === 'edge' ? 'At Edge Fitness. ' : '';
     const label = !n ? 'Add exercises' : !sess ? 'Start workout' : skippedOnly ? 'View skipped day' : sess.finishedAt ? 'View summary' : 'Resume';
-    const skipNote = skippedOnly ? `Skipped today: ${esc(sess.skipReason || 'no reason')}. ` : '';
+    const skipNote = skippedOnly ? `Skipped${sess.date === today ? ' today' : ''}: ${esc(sess.skipReason || 'no reason')}. ` : '';
     const href = n ? `#/workout/${sess ? sess.day : key}` : '#/settings';
     const comboNote = sess && sess.comboDays ? `Combined with ${sess.comboDays.filter((k) => k !== key).map((k) => DAY_NAMES[k]).join(' and ')}. ` : '';
     workout = `
@@ -4147,6 +4165,8 @@ async function render(el) {
     if (act === 'save-weight') return saveWeighIn(el, () => render(el));
     if (act === 'backup') { await exportJsonFile(); return render(el); }
     if (act === 'apply') {
+      if (b.disabled) return; // a double tap changes the calories once
+      b.disabled = true;
       const o = checkCard.options[Number(b.dataset.i)];
       await applyDelta(checkCard, o.delta);
       await saveCheckIn(checkCard, true, o.delta);
@@ -4223,7 +4243,7 @@ async function moveSlot(slotId, dir) {
   const list = (await getAllByIndex('planSlots', 'day', slot.day)).sort((a, b) => a.order - b.order);
   const i = list.findIndex((s) => s.id === slotId);
   const j = i + dir;
-  if (j < 0 || j >= list.length) return;
+  if (i < 0 || j < 0 || j >= list.length) return;
   [list[i], list[j]] = [list[j], list[i]];
   list.forEach((s, k) => { s.order = k; });
   await putMany('planSlots', list);
@@ -4484,7 +4504,7 @@ __m['js/screens/workout.js'] = (function () {
 // Workout tab: week overview with targets, the live session screen, and the finish summary.
 const { get, getAll, getAllByIndex, put, putMany, remove, getSetting, setSetting, dateStr, dayKey, weekStart, parseDate } = __m['js/db.js'];
 const { getDays, DAY_NAMES } = __m['js/seed.js'];
-const { loadPlan, loadHistory, weekTargets, ensureWeekTargets, refreshTargets, isBaselineWeek, saveTarget, getRule, targetText, syncWeightToSiblings, matchedTarget, refreshAfterPlanEdit } = __m['js/targets.js'];
+const { loadPlan, loadHistory, weekTargets, ensureWeekTargets, refreshTargets, isBaselineWeek, saveTarget, getRule, targetText, syncWeightToSiblings, matchedTarget, refreshAfterPlanEdit, settleTargets } = __m['js/targets.js'];
 const { workingWeight, trainedWeight, stepWeight, nextTarget, findBests, isTimed } = __m['js/progression.js'];
 const fmtRep = (ex, n) => (isTimed(ex) ? `${n}s` : `${n}`);
 // A set logged with left and right shows both, like 8/7. The saved reps are the weaker side.
@@ -4798,10 +4818,15 @@ function openResetDay(day, list, ws, done) {
     if (act === 'cancel') return close();
     if (act === 'erase') {
       if (!confirm(`Erase ${DAY_NAMES[day]} for this week? This cannot be undone.`)) return;
+      const gone = new Set();
       for (const s of list) {
-        for (const r of await getAllByIndex('sets', 'sessionId', s.id)) await remove('sets', r.id);
+        for (const r of await getAllByIndex('sets', 'sessionId', s.id)) {
+          if (r.completed) gone.add(r.exerciseId);
+          await remove('sets', r.id);
+        }
         await remove('sessions', s.id);
       }
+      if (gone.size) await settleTargets(gone, ws);
     } else if (act === 'move') {
       const prevWs = addDays(ws, -7);
       const touched = new Set();
@@ -5539,12 +5564,14 @@ async function doAction(btn, act) {
   if (act === 'addw') {
     S.showWeight.add(btn.dataset.ex);
     const slot = S.slots.find((s) => s.exerciseId === btn.dataset.ex);
+    if (!slot) return; // removed a moment ago
     return refreshCard(slot.id);
   }
   if (act === 'sides') return toggleSides(btn.dataset.ex);
   if (act === 'notes') {
     S.openNotes.add(btn.dataset.ex);
     const slot = S.slots.find((s) => s.exerciseId === btn.dataset.ex);
+    if (!slot) return; // removed a moment ago
     refreshCard(slot.id);
     const ta = S.el.querySelector(`[data-note="${btn.dataset.ex}"]`);
     if (ta) ta.focus();
@@ -5553,6 +5580,7 @@ async function doAction(btn, act) {
   if (act === 'seat') {
     S.openSeat.add(btn.dataset.ex);
     const slot = S.slots.find((s) => s.exerciseId === btn.dataset.ex);
+    if (!slot) return; // removed a moment ago
     refreshCard(slot.id);
     const inp = S.el.querySelector(`[data-seat="${btn.dataset.ex}"]`);
     if (inp) inp.focus();
@@ -5566,7 +5594,7 @@ async function doAction(btn, act) {
     if (!S.rest) stopRest(true);
     return;
   }
-  if (act === 'rest-add') { S.restEnd = Math.max(S.restEnd, Date.now()) + 15000; return tickRest(); }
+  if (act === 'rest-add') { S.restEnd = Math.max(S.restEnd, Date.now()) + 15000; return runRest(); }
   if (act === 'rest-skip') return stopRest(true);
   if (act === 'finish') return finish();
 
@@ -5658,9 +5686,12 @@ async function doAction(btn, act) {
 function startRest() {
   if (!S.rest) return;
   S.restEnd = Date.now() + S.rest * 1000;
+  runRest();
+}
+function runRest() {
   clearInterval(restHandle);
-  tickRest();
   restHandle = setInterval(tickRest, 500);
+  tickRest();
 }
 function tickRest() {
   const bar = document.getElementById('restbar');
@@ -5768,7 +5799,11 @@ async function finishNow() {
   for (const [exId, sets] of byEx) {
     const ex = S.exercises.get(exId);
     const slot = S.slots.find((x) => x.exerciseId === exId);
-    if (ex && slot) await syncWeightToSiblings(ex, sets, S.ws, slot);
+    // Finishing an older day again (to fix a typo) must not undo the weight from a newer day this week.
+    const last = lastEntry(exId);
+    const newer = last && last.session.date && (last.session.date > S.session.date
+      || (last.session.date === S.session.date && last.session.id > S.session.id));
+    if (ex && slot && !newer) await syncWeightToSiblings(ex, sets, S.ws, slot);
   }
   const { el, session } = S;
   stopRest();
@@ -5938,7 +5973,12 @@ async function renderSummary(el, session) {
   `;
 }
 
-return { render };
+// True while a workout is really going on: a set was typed or logged in the last 4 hours.
+function inUse() {
+  return !!S && S.sets.some((r) => Date.now() - Math.max(r.at || 0, r.typedAt || 0, r.offAt || 0) < 4 * 3600000);
+}
+
+return { render, inUse };
 })();
 
 /* ===== js/judge.js ===== */
@@ -6384,6 +6424,7 @@ async function renderBuilder(el, judgeBox) {
       ${t.kcal > 0 && judgeBox ? judgeBox(judgeFood({ kcal: t.kcal, protein: t.protein, carbs: t.carbs, fat: t.fat }, target)) : ''}`;
   };
   const drawItems = () => {
+    if (!bm || !el.querySelector('#mb-items')) return; // left the screen, the draft is already saved
     el.querySelector('#mb-items').innerHTML = bm.items.map(itemHtml).join('') || '<div class="muted small">Nothing yet. Tap Add a food.</div>';
     drawTotal();
   };
@@ -6923,6 +6964,8 @@ async function render(el, arg) {
   const meals = await safe('Food saved meals', async () => (await getAll('meals'))
     .filter((m) => m && Array.isArray(m.items))
     .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || String(a.name).localeCompare(String(b.name))), []);
+  // Show the numbers Add will log, also after a food in the meal was edited.
+  await safe('Food saved meal numbers', async () => { for (const m of meals) await MB.refreshItems(m.items); });
   const target = await targetFor(date);
   const tot = entries.reduce((a, e) => ({
     kcal: a.kcal + (e.kcal || 0), protein: a.protein + (e.protein || 0),
@@ -8473,11 +8516,12 @@ async function drawRoute() {
 }
 
 // iPhone keeps the app in memory overnight. When it comes back on a new day, redraw so Today shows
-// the new date and an empty weigh in. A workout in progress is left alone.
+// the new date and an empty weigh in. A workout going on right now is left alone, but one only left open
+// on the screen is opened again, or today's sets would be saved under the day you last looked at it.
 let renderedDay = null;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden || !renderedDay || renderedDay === dateStr()) return;
-  if (app.classList.contains('has-bar')) return;
+  if (workout.inUse()) return;
   route();
 });
 

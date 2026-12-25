@@ -1023,7 +1023,133 @@ async def t_target_same_other_days(app):
     check((t['fri_machineChestPress']['targetWeight'], t['wed_chestPressA']['targetWeight']) == (120, 100), 'a target for your other days leaves finished days alone')
     await app.close('same other days')
 
-TESTS = [t_quick_taps, t_reopen_twice_and_heavier, t_target_same_other_days, t_workout_time, t_move_up_mid_workout, t_real_data, t_skipped_set_no_stall, t_fits_the_phone, t_other_day_reps, t_finish_sync, t_opened_early, t_set_numbers, t_plan_edit, t_goal_numbers, t_rep_goal_no_seconds,
+THURSDAY = datetime.datetime(2026, 12, 3, 18, 0)
+
+async def t_rest_add_after_done(app):
+    # +15s after the rest ran out has to count down again, not freeze.
+    pg = await app.open(when=WEDNESDAY, hash='#/workout/wed')
+    row = pg.locator('.card.ex[data-slot="wed_chestPressA"] .setrow').first
+    await row.locator('[data-f="reps"]').fill('8'); await row.locator('[data-act="check"]').click(); await pg.wait_for_timeout(300)
+    await pg.clock.fast_forward(95000); await pg.wait_for_timeout(200)
+    check('Rest done' in await pg.inner_text('#resttxt'), 'the rest runs out')
+    await pg.click('[data-act="rest-add"]'); await pg.clock.fast_forward(6000); await pg.wait_for_timeout(200)
+    left = await pg.inner_text('#resttxt')
+    check(left in ('Rest 0:09', 'Rest 0:08'), f'15 more seconds count down ({left})')
+    await pg.clock.fast_forward(12000); await pg.wait_for_timeout(200)
+    check('Rest done' in await pg.inner_text('#resttxt'), 'and run out again')
+    await app.close('rest add')
+
+async def t_day_done_early(app):
+    # Friday's workout was done on Thursday. On Friday, Today must not offer to start or skip it.
+    pg = await app.open(when=FRIDAY, hash='#/privacy')
+    await pg.evaluate(db_put('sessions', [_session(701, '2026-12-03', 'fri', '2026-11-30')]))
+    await pg.evaluate(db_put('sets', _sets(701, 'fri_legCurl', 'legCurl', 70, [12, 11, 10], 7010)))
+    await app.go('#/today')
+    txt = await pg.inner_text('#app')
+    check('View summary' in txt and 'Start workout' not in txt, 'a day done early shows as done on Today')
+    check(await pg.locator('[data-act="skipday"]').count() == 0, 'and cannot be skipped')
+    await app.close('done early')
+
+async def t_skip_after_combine(app):
+    # Combined Friday with Wednesday, logged nothing, then skipped Friday: Wednesday is not skipped with it.
+    pg = await app.open(when=FRIDAY, hash='#/privacy')
+    s = await _slots(pg)
+    await pg.evaluate(db_put('sessions', [{**_session(711, '2026-12-04', 'fri', '2026-11-30', finished=False),
+                                           'comboDays': ['fri', 'wed'], 'comboSlotIds': [x for x in s if x.startswith(('fri_', 'wed_')) and '@' not in x]}]))
+    await app.go('#/today')
+    await pg.click('[data-act="skipday"]'); await pg.wait_for_timeout(200)
+    await pg.click('.sheet [data-act="next"]'); await pg.click('.sheet [data-act="no"]'); await pg.wait_for_timeout(500)
+    await app.go('#/workout')
+    wed = await pg.locator('.card:has([data-day="wed"])').first.inner_text()
+    fri = await pg.locator('.card:has([data-day="fri"])').first.inner_text()
+    check('Skipped' in fri and 'Skipped' not in wed, 'only the skipped day is skipped')
+    await app.close('skip after combine')
+
+async def t_erase_and_older_finish(app):
+    pg = await app.open(when=THURSDAY, hash='#/privacy')
+    pg.on('dialog', lambda d: asyncio.ensure_future(d.accept()))
+    await pg.evaluate(db_put('settings', [{'key': 'baselineWeek', 'value': '2026-11-02'}]))
+    await pg.evaluate(db_put('sessions', [_session(721, '2026-11-25', 'wed', '2026-11-23'), _session(722, '2026-12-02', 'wed', '2026-11-30')]))
+    await pg.evaluate(db_put('sets', _sets(721, 'wed_chestPressA', 'chestPressA', 100, [8, 8, 8], 7210)
+                             + _sets(722, 'wed_chestPressA', 'chestPressA', 250, [8, 8, 8], 7220)))
+    await pg.evaluate(db_put('weeklyTargets', [_target(7200, 'fri_machineChestPress', 'chestPressA', 250, [9, 9, 9])]))
+    await app.go('#/workout')
+    await pg.click('[data-act="resetday"][data-day="wed"]'); await pg.click('.sheet [data-act="erase"]'); await pg.wait_for_timeout(600)
+    t = await _targets(pg)
+    check(t['fri_machineChestPress']['targetWeight'] == 100, f"erasing a day takes its weight out of Friday's target ({t['fri_machineChestPress']['targetWeight']})")
+    # Monday was 30, Wednesday 35. Fixing Monday afterwards must not pull Friday back to 30.
+    await pg.evaluate(db_put('sessions', [_session(723, '2026-11-30', 'mon', '2026-11-30'), _session(724, '2026-12-02', 'wed', '2026-11-30')]))
+    await pg.evaluate(db_put('sets', _sets(723, 'mon_reverseCurl', 'reverseCurl', 30, [13, 13, 13], 7230) + _sets(724, 'wed_reverseCurl', 'reverseCurl', 35, [13, 13], 7240)))
+    await pg.evaluate(db_put('weeklyTargets', [{**t['fri_reverseCurl'], 'targetWeight': 35, 'targetReps': [14, 14], 'totalRepGoal': 28}]))
+    await app.go('#/workout/mon'); await pg.click('[data-act="reopen"]'); await pg.wait_for_timeout(500)
+    await pg.click('[data-act="finish"]'); await pg.wait_for_timeout(600)
+    w = (await _targets(pg))['fri_reverseCurl']['targetWeight']
+    check(w == 35, f'finishing an older day again keeps the newest weight ({w})')
+    await app.close('erase and older finish')
+
+async def t_edge_made_there(app):
+    # An exercise made at Edge, moved to my gym and back, stays one exercise.
+    pg = await app.open(when=WEDNESDAY, hash='#/privacy')
+    pg.on('dialog', lambda d: asyncio.ensure_future(d.accept()))
+    s = await _slots(pg)
+    await pg.evaluate(db_put('settings', [{'key': 'gym', 'value': 'edge'}]))
+    await pg.evaluate(db_put('exercises', [{'id': 'hack_cd34', 'name': 'Hack squat machine (Edge)', 'kind': 'weighted', 'increment': 10, 'weightLadder': None, 'notes': '', 'custom': True, 'timed': False, 'gym': 'edge'}]))
+    await pg.evaluate(db_put('planSlots', [{**s['wed_cableCurl'], 'id': 'wed@edge_hack_cd34', 'day': 'wed@edge', 'exerciseId': 'hack_cd34', 'label': 'Hack squat machine', 'order': 60}]))
+    await app.go('#/workout/wed')
+    row = pg.locator('.card.ex[data-slot="wed@edge_hack_cd34"] .setrow').first
+    await row.locator('[data-f="weight"]').fill('120'); await row.locator('[data-f="reps"]').fill('9'); await row.locator('[data-act="check"]').click(); await pg.wait_for_timeout(300)
+    for g in ['home', 'edge']:
+        await pg.click(f'[data-act="gym"][data-val="{g}"]'); await pg.wait_for_timeout(900)
+    db = await pg.evaluate(DB_DUMP)
+    got = [r['exerciseId'] for r in db['sets'] if r['completed'] and r['reps'] == 9]
+    check(got == ['hack_cd34'], f'the set comes back to the Edge exercise {got}')
+    check(len([x for x in db['planSlots'] if x['label'] == 'Hack squat machine' and x['day'] == 'wed@edge']) == 1, 'it is on the Edge day once')
+    await app.close('edge made there')
+
+async def t_left_open_overnight(app):
+    # Monday's workout was left open on the screen on Sunday night. Sets on Monday belong to Monday.
+    wake = "document.dispatchEvent(new Event('visibilitychange'))"
+    pg = await app.open(when=datetime.datetime(2026, 12, 6, 21, 0), hash='#/workout/mon')
+    await pg.clock.set_fixed_time(datetime.datetime(2026, 12, 7, 17, 0)); await pg.evaluate(wake); await pg.wait_for_timeout(900)
+    row = pg.locator('.card.ex[data-slot="mon_reverseCurl"] .setrow').first
+    await row.locator('[data-f="weight"]').fill('30'); await row.locator('[data-f="reps"]').fill('12'); await row.locator('[data-act="check"]').click(); await pg.wait_for_timeout(400)
+    db = await pg.evaluate(DB_DUMP)
+    sid = [r['sessionId'] for r in db['sets'] if r['completed'] and r['reps'] == 12 and r['weight'] == 30][0]
+    ses = [x for x in db['sessions'] if x['id'] == sid][0]
+    check((ses['date'], ses['weekStart']) == ('2026-12-07', '2026-12-07'), f"sets count for the day you lift ({ses['date']}, week {ses['weekStart']})")
+    # A workout that is really going on at midnight is left alone.
+    await pg.clock.set_fixed_time(datetime.datetime(2026, 12, 7, 23, 50))
+    await row.locator('[data-act="check"]').click(); await pg.wait_for_timeout(200)
+    row2 = pg.locator('.card.ex[data-slot="mon_reverseCurl"] .setrow').nth(1)
+    await row2.locator('[data-f="reps"]').fill('11'); await row2.locator('[data-act="check"]').click(); await pg.wait_for_timeout(300)
+    await pg.evaluate("document.querySelector('.card.ex').dataset.same='1'")
+    await pg.clock.set_fixed_time(datetime.datetime(2026, 12, 8, 0, 10)); await pg.evaluate(wake); await pg.wait_for_timeout(600)
+    check(await pg.locator('[data-same="1"]').count() == 1, 'a workout going past midnight is not redrawn')
+    await app.close('left open overnight')
+
+async def t_check_in_once(app):
+    pg = await app.open(hash='#/privacy')
+    await pg.evaluate(db_put('settings', [{'key': 'goalPlan', 'value': None}, {'key': 'goalPlanOff', 'value': True}, {'key': 'goal', 'value': 'bulk'}, {'key': 'autoProtein', 'value': False}]))
+    await pg.evaluate(db_put('weights', [{'date': f'2026-11-{d:02d}', 'time': '07:00', 'lb': 165 - d * 0.2} for d in range(9, 30)]))
+    await app.go('#/today')
+    before = (await pg.evaluate(DB_DUMP))['nutritionTargets'][-1]['kcal']
+    await pg.evaluate("const b=document.querySelector('#checkin [data-act=\"apply\"]');b.click();b.click()"); await pg.wait_for_timeout(600)
+    after = [r['kcal'] for r in (await pg.evaluate(DB_DUMP))['nutritionTargets'] if r['reason'].startswith('Check in')]
+    check(after == [before + 100], f'a double tap on a check in button changes calories once ({before} to {after})')
+    await app.close('check in once')
+
+async def t_saved_meal_current_numbers(app):
+    pg = await app.open(hash='#/privacy')
+    old = {'src': 'u:5', 'name': 'Bread', 'basis': 'serving', 'servingName': 'slice', 'servingG': None, 'kcal': 70, 'protein': 4, 'carbs': 0, 'fat': 0, 'units': []}
+    await pg.evaluate(db_put('foods', [{'id': 5, 'name': 'Bread', 'basis': 'serving', 'servingName': 'slice', 'servingG': None, 'kcal': 110, 'protein': 5, 'carbs': 0, 'fat': 0}]))
+    await pg.evaluate(db_put('meals', [{'id': 9, 'name': 'Toast', 'items': [{'food': old, 'qty': 2, 'unit': 'slice'}], 'sortOrder': 0}]))
+    await app.go('#/food')
+    line = await pg.locator('.mealopen .meta').inner_text()
+    check(line.startswith('220 kcal, 10 g protein'), f'a saved meal shows what Add will log ({line})')
+    await app.close('saved meal numbers')
+
+TESTS = [t_rest_add_after_done, t_day_done_early, t_skip_after_combine, t_erase_and_older_finish, t_edge_made_there, t_left_open_overnight, t_check_in_once, t_saved_meal_current_numbers,
+         t_quick_taps, t_reopen_twice_and_heavier, t_target_same_other_days, t_workout_time, t_move_up_mid_workout, t_real_data, t_skipped_set_no_stall, t_fits_the_phone, t_other_day_reps, t_finish_sync, t_opened_early, t_set_numbers, t_plan_edit, t_goal_numbers, t_rep_goal_no_seconds,
          t_food_polish, t_slow_network, t_sides_old_sets, t_sides_button, t_sides, t_same_machine, t_check_updates, t_targets, t_scorecard_unfinished, t_seat, t_timed, t_organize, t_every_screen_loads, t_sandwich, t_label_food, t_draft_and_help, t_report_card,
          t_report_midweek, t_broken_card_isolated, t_backup_roundtrip, t_edge_gym, t_edge_moves, t_edge_old_workout, t_food_quick_taps]
 
